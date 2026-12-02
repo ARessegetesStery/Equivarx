@@ -26,8 +26,8 @@ Settled with the owner on 2026-11-01, except where a row gives its own date. Reo
 | Content is authored as code, not in a modelling tool (2026-11-11) | The owner judges content by eye and does not edit it by hand, so agents make every revision. An agent can revise a program that builds geometry in a small diff the owner can review, where a model file can only be replaced whole. One description also serves every consumer: the mesh to draw, the shape to collide with, and the field that shapes mist. The art direction of sparse geometry and silhouettes is within reach of this; hand-sculpted organic detail is not, and the game does not ask for it |
 | No mist rendering in Godot; the owner experiments with time mechanisms there | Mist shaders written against Godot would be thrown away. Findings from the time experiments feed Stages 5 and 7 |
 | Each concept is taught in conversation with the math derived, plus one or two primary sources | Owner's choice of learning format. Section 3 gives the procedure |
-| The graphics API stays wgpu | See `docs/memory/engine-direction.md`. Propose something lower-level only if an algorithm needs what wgpu does not expose |
-| The owner owns design and predictions; agents write the code | See `docs/memory/engine-direction.md`. Do not expect the owner to hand-write code, and bring design decisions to them rather than settling those alone |
+| The graphics API stays wgpu | See `docs/memory/arch/engine-direction.md`. Propose something lower-level only if an algorithm needs what wgpu does not expose |
+| The owner owns design and predictions; agents write the code | See `docs/memory/arch/engine-direction.md`. Do not expect the owner to hand-write code, and bring design decisions to them rather than settling those alone |
 
 ## 3. How each stage runs
 
@@ -85,7 +85,7 @@ The slices add up rather than overlap. wgpu exposes a single queue with no async
 - **GPU results never drive gameplay.** GPU simulation may differ across hardware and reading it back adds lag, either of which would break the game's deterministic replay (`occ/Impl-Doc.md`, cross-file rules). Gameplay reads a CPU-owned field, which the engine roadmap provides; GPU detail is visual only.
 - **One reference route.** A single camera path through one test world grows stage by stage: overlook, approach, interior, wall, crossing, mist side. Each stage adds its segment, and earlier segments become regression tests.
 - **The shroud arrives as recorded data, not as a port.** The game's harness already writes JSONL trajectories (`occ/game/utils/test_tools/headless_harness/trajectory_recorder.gd`) with per-tick `player`, `spine` and `shroud` positions, in ring-major grid order `r * C + c`. Replaying these gives real motion and keeps this roadmap independent of the engine roadmap.
-- **Separate until exactly matched.** Close and far mist, and the physical and mist-side configurations, keep separate code until a second consumer needs exactly the same operation. See `docs/memory/single-consumer-code-stays-put.md`.
+- **Avoid premature abstraction.** Close and far mist, and the physical and mist-side configurations, keep separate code rather than merging over same-layer or similar-data overlap; wait until a second caller needs the same behavior or propose the tradeoff to the owner first. See `docs/memory/arch/avoid-premature-abstraction.md`.
 - **Code placement.** Deep rendering algorithms such as mist go in `eqx_render`. Window and device setup stay in `eqx_window`.
 
 ## 7. Stages
@@ -106,7 +106,7 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 
 ### Stage 0: The bench
 
-**Goal.** A renderer that agents can run and measure alone and the owner can iterate on live, replacing the current tutorial-style single `State` in `crates/eqx_window/src/window_display.rs`.
+**Goal.** A renderer that agents can run and measure alone and the owner can iterate on live, replacing the current tutorial-style single `State` in `crates/eqx_window/src/window_display.rs`. Live task tracker: `docs/roadmap/rendering/stage-0.md`.
 
 **Learn.** How a frame reaches the screen: command encoding, render and compute passes, vertex to rasterizer to fragment, depth, how GPU timing differs from CPU timing. What wgpu handles automatically compared with Vulkan or DirectX 12 (resource barriers, memory). Sources: Giesen; RTR4 chapters 2 and 3.
 
