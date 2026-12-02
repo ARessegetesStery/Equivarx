@@ -9,4 +9,4 @@ Decided 2026-11-01: Equivarx builds its renderer first, following `docs/roadmap/
 
 **Why:** rendering holds the hardest planned features and most of what the owner wants to learn, while the game's CPU load is still tiny. The engine work is large and also needs the owner to learn more Rust, so it gets its own plan.
 
-**How to apply:** start rendering work from the roadmap's first unfinished stage, and keep engine systems out of it beyond the minimum rendering needs. The owner may use another LLM for implementation and teaching, so record decisions in the roadmap rather than relying on a session's context. Related: [[engine-direction]], [[single-consumer-code-stays-put]].
+**How to apply:** start rendering work from the roadmap's first unfinished stage, and keep engine systems out of it beyond the minimum rendering needs. The owner may use another LLM for implementation and teaching, so record decisions in the roadmap rather than relying on a session's context. Related: [[arch/engine-direction]], [[arch/avoid-premature-abstraction]].

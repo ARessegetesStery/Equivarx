@@ -53,7 +53,7 @@ flowchart TD
 
 - Users of the engine reach it only through the root package, which re-exports `eqx_prelude`.
 - Deep rendering algorithms such as mist go in `eqx_render`; window and device setup stay in `eqx_window`.
-- Code that serves one consumer stays with it until a second, exactly matching use case appears (`docs/memory/single-consumer-code-stays-put.md`).
+- Default to keeping single-use code with its caller rather than extracting or merging over superficial similarity; propose any upfront shared abstraction to the owner first (`docs/memory/arch/avoid-premature-abstraction.md`).
 
 ## Structural limits
 
