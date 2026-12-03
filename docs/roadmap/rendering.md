@@ -27,6 +27,7 @@ Settled with the owner on 2026-11-01, except where a row gives its own date. Reo
 | No mist rendering in Godot; the owner experiments with time mechanisms there | Mist shaders written against Godot would be thrown away. Findings from the time experiments feed Stages 5 and 7 |
 | Each concept is taught in conversation with the math derived, plus one or two primary sources | Owner's choice of learning format. Section 3 gives the procedure |
 | The graphics API stays wgpu | See `docs/memory/arch/engine-direction.md`. Propose something lower-level only if an algorithm needs what wgpu does not expose |
+| The in-window developer inspector uses `egui` (2026-12-02) | Immediate mode binds directly to live rendering parameters with minimal boilerplate and pure-Rust lock-step `wgpu 30.0` / `winit 0.30` support (`egui-wgpu` / `egui-winit` 0.38), avoiding retained-mode state-sync ceremony (`iced`) and C++ FFI (`imgui-rs`). Shipping game UI stays deferred to the engine roadmap |
 | The owner owns design and predictions; agents write the code | See `docs/memory/arch/engine-direction.md`. Do not expect the owner to hand-write code, and bring design decisions to them rather than settling those alone |
 
 ## 3. How each stage runs
@@ -75,7 +76,7 @@ Provisional starting points for a 16.6 ms frame, measured on the target machine 
 | Temporal anti-aliasing and post-processing | 2.0 |
 | Headroom for spikes, thermal limits and CPU work | 5.6 |
 
-The slices add up rather than overlap. wgpu exposes a single queue with no asynchronous compute, so simulation and rendering run one after the other. The newest evidence is a third-party audit of wgpu 29 (Bloom-Engine/engine#29; the tracking issue is gfx-rs/wgpu#1066); recheck when upgrading in Stage 0.
+The slices add up rather than overlap. wgpu exposes a single queue with no asynchronous compute, so simulation and rendering run one after the other. Rechecked against wgpu 30 (2026-12-02): `gfx-rs/wgpu#1066` remains open and wgpu still exposes only a single queue.
 
 ## 6. Rules that span stages
 
@@ -111,7 +112,7 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 **Learn.** How a frame reaches the screen: command encoding, render and compute passes, vertex to rasterizer to fragment, depth, how GPU timing differs from CPU timing. What wgpu handles automatically compared with Vulkan or DirectX 12 (resource barriers, memory). Sources: Giesen; RTR4 chapters 2 and 3.
 
 **Build.**
-- Upgrade wgpu (currently 26) to a current release (winit is on 0.30).
+- Upgrade wgpu to 30.0 (matching `egui-wgpu` 0.38 and `winit` 0.30).
 - Separate device and surface ownership from the renderer, and give the renderer its per-frame description.
 - A frame loop sufficient for rendering work. `Module::init` currently blocks forever and `Module::update` never runs; the full simulation loop belongs to the engine roadmap.
 - A small declared pass list: order, inputs and outputs, and screen-size-dependent textures. wgpu handles barriers, so this stays small.
@@ -119,7 +120,7 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 - GPU timestamps per pass.
 - Headless mode: offscreen target, scripted camera, fixed clock and frame sequence, writing PNG images and per-pass timings as JSON.
 - An image comparison tool for later stages.
-- An in-window inspector for live parameters and debug views.
+- An in-window inspector (`egui`) for live parameters and debug views.
 - The first segment of the reference route, in a stand-in scene.
 
 **Exit.** Measured: one command writes images and per-pass timings; rerunning a static scene reproduces the images within tolerance; a shader edit applies without restarting. Judged: the owner can capture a frame in a GPU debugger and read the passes.
