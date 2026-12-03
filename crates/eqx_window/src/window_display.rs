@@ -12,7 +12,7 @@ use eqx_utils::{
     shader_src_from,
 };
 
-use crate::{primitives, texture};
+use crate::texture;
 use glam::{Quat, Vec3};
 use std::sync::Arc;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
@@ -36,7 +36,6 @@ struct State {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    size: winit::dpi::PhysicalSize<u32>,
     render_pipeline: wgpu::RenderPipeline,
     // buffer
     #[expect(dead_code, reason = "test geometry, unused while render draws `model`")]
@@ -66,9 +65,9 @@ impl State {
     async fn new(window: Arc<WInitWindow>) -> State {
         let size = window.inner_size();
 
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
 
         let surface = instance.create_surface(Arc::clone(&window)).unwrap();
@@ -78,6 +77,7 @@ impl State {
                 compatible_surface: Some(&surface),
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter: false,
+                apply_limit_buckets: false,
             })
             .await
             .unwrap();
@@ -87,6 +87,7 @@ impl State {
                 label: None,
                 required_limits: wgpu::Limits::default(),
                 required_features: wgpu::Features::default(),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: wgpu::MemoryHints::default(),
                 trace: Trace::Off,
             })
@@ -111,6 +112,7 @@ impl State {
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         if config.width > 0 && config.height > 0 {
             surface.configure(&device, &config);
@@ -221,8 +223,11 @@ impl State {
         let render_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("RenderPipelineLayout"),
-                bind_group_layouts: &[&texture_bind_group_layout, &camera_bind_group_layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[
+                    Some(&texture_bind_group_layout),
+                    Some(&camera_bind_group_layout),
+                ],
+                immediate_size: 0,
             });
 
         let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -231,7 +236,10 @@ impl State {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some(VS_MAIN),
-                buffers: &[ModelVertex::descriptor(), InstanceRaw::descriptor()],
+                buffers: &[
+                    Some(ModelVertex::descriptor()),
+                    Some(InstanceRaw::descriptor()),
+                ],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -255,8 +263,8 @@ impl State {
             },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: texture::Texture::DEPTH_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
@@ -265,7 +273,7 @@ impl State {
                 mask: !0,                         // enable all the mask bits
                 alpha_to_coverage_enabled: false, // TODO: check anti-aliasing
             },
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -321,7 +329,6 @@ impl State {
             device,
             queue,
             config,
-            size,
             render_pipeline,
             vertex_buffer,
             index_buffer,
@@ -343,12 +350,17 @@ impl State {
         &self.window
     }
 
+    fn reconfigure_surface(&mut self) {
+        if self.config.width > 0 && self.config.height > 0 {
+            self.surface.configure(&self.device, &self.config);
+        }
+    }
+
     fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>) {
         if size.width > 0 && size.height > 0 {
-            self.size = size;
             self.config.width = size.width;
             self.config.height = size.height;
-            self.surface.configure(&self.device, &self.config);
+            self.reconfigure_surface();
             self.depth_texture =
                 Texture::create_depth_texture(&self.device, &self.config, "DepthTexture");
         }
@@ -384,8 +396,21 @@ impl State {
         );
     }
 
-    fn render(&self) -> Result<(), wgpu::SurfaceError> {
-        let output = self.surface.get_current_texture()?;
+    fn render(&mut self) -> Result<(), &'static str> {
+        let (output, suboptimal) = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(output) => (output, false),
+            wgpu::CurrentSurfaceTexture::Suboptimal(output) => (output, true),
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.reconfigure_surface();
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err("surface validation error");
+            }
+        };
 
         let view = output
             .texture
@@ -424,12 +449,12 @@ impl State {
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
 
             render_pass.set_pipeline(&self.render_pipeline);
             render_pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
 
-            use primitives::ModelRender;
             render_pass.render_model_instanced(
                 &self.model,
                 &self.camera_bind_group,
@@ -438,7 +463,11 @@ impl State {
         }
 
         self.queue.submit(std::iter::once(encoder.finish()));
-        output.present();
+        self.queue.present(output);
+
+        if suboptimal {
+            self.reconfigure_surface();
+        }
 
         Ok(())
     }
@@ -495,19 +524,9 @@ impl ApplicationHandler for DisplayHandler<'_> {
                 state.window().request_redraw();
                 state.update();
 
-                match state.render() {
-                    Ok(_) => {}
-                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                        state.resize(state.size);
-                    }
-                    Err(wgpu::SurfaceError::OutOfMemory | wgpu::SurfaceError::Other) => {
-                        log::error!("Out of memory");
-                        event_loop.exit();
-                    }
-                    Err(wgpu::SurfaceError::Timeout) => {
-                        log::error!("Timeout");
-                        event_loop.exit();
-                    }
+                if let Err(err) = state.render() {
+                    log::error!("Render error: {err}");
+                    event_loop.exit();
                 }
             }
             _ => {}

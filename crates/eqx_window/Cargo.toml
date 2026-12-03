@@ -18,4 +18,4 @@ log = "0.4"
 tobj = { version = "4.0.3", default-features = false, features = ["async", "tokio"] }
 tokio = { version = "1.47", features = ["fs"] }
 winit = "0.30"
-wgpu = "26.0"
+wgpu = "30.0"
