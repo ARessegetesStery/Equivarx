@@ -4,4 +4,4 @@ Settled decisions and constraints for the core runtime substrate (`eqx_core`), n
 
 ## Memories
 
-- [Runtime and event loop design](runtime-and-event-loop-design.md) -- agreed Option B runner architecture, `eqx_core` substrate (`AppContext`, `Resources`, cursor-based `Events`, `FrameTime`, `AppExit`), stateful `Module` restraint, and native signal boundary pending per-task design specs (2026-12-01)
+- [Runtime and event loop design](runtime-and-event-loop-design.md) -- agreed Option B runner architecture and landed A1 `eqx_core` substrate (`App`, encapsulated `AppContext`, explicit `Resource`/`Event` markers, 3-tier `ResourceAccess`, cursor-based broadcast events, `FrameTime`, `AppExit`), stateful `Module` restraint, and native signal boundary pending A2/A4 specs (updated 2026-12-07)
