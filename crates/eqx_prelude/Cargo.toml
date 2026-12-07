@@ -7,5 +7,5 @@ edition = "2024"
 workspace = true
 
 [dependencies]
-eqx_app = { path = "../eqx_app", version = "0.1.0" }
+eqx_core = { path = "../eqx_core", version = "0.1.0" }
 eqx_window = { path = "../eqx_window", version = "0.1.0" }

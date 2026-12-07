@@ -13,10 +13,10 @@ flowchart TD
     hello_cube["hello_cube<br/>example binary"] --> equivarx["equivarx<br/>root package"]
     equivarx --> eqx_prelude["eqx_prelude<br/>re-exports"]
     eqx_prelude --> eqx_window["eqx_window<br/>window, GPU, render loop"]
-    eqx_prelude --> eqx_app["eqx_app<br/>application shell"]
+    eqx_prelude --> eqx_core["eqx_core<br/>core runtime substrate"]
     eqx_window --> eqx_utils["eqx_utils<br/>shared utilities"]
-    eqx_window --> eqx_app
-    eqx_utils --> eqx_app
+    eqx_window --> eqx_core
+    eqx_utils --> eqx_core
     eqx_render["eqx_render<br/>reserved, no code"]
 ```
 
@@ -25,7 +25,7 @@ flowchart TD
 | `hello_cube` | Example binary that runs the engine through `App` |
 | `equivarx` | Root package: the engine's public API, re-exported from `eqx_prelude` |
 | `eqx_prelude` | Gathers each crate's public items into one prelude |
-| `eqx_app` | Application shell: `App` owns the core async I/O runtime (`IoRuntime`), loads `Module`s and starts them |
+| `eqx_core` | Core runtime substrate: `App`, `AppContext`, `Module` lifecycle, pluggable `Runner` (default headless), access-controlled singleton resources, exact-once broadcast events, `FrameTime`, `AppExit`, and `IoRuntime` |
 | `eqx_window` | Window, GPU device and surface, the render loop, and basic rendering (camera, meshes, textures, asset loading) |
 | `eqx_utils` | Utilities shared by engine crates: keyboard state, shader and asset path lookup |
 | `eqx_render` | Reserved for deeper rendering algorithms such as mist; holds no code yet |
@@ -34,7 +34,7 @@ wgpu provides the GPU API, winit the window and its events, and glam the math.
 
 ## Ownership
 
-`App` owns the core async I/O runtime (`IoRuntime`, backed by Tokio) and passes it to modules when starting them. `WindowDisplay` is the only module. When started, it runs winit's event loop with an internal `ApplicationHandler` that creates a shared (`Arc`) window on resume and a single `State` struct owning the window handle, the GPU device and `'static` surface, the render pipeline, the scene, the camera and the keyboard state. No other crate holds GPU objects.
+`App` owns the registered `Module`s, `AppContext`, the frame clock, and a pluggable `Runner` (defaulting to `HeadlessRunner`) as sibling fields, passing `&mut AppContext` into module hooks without interior mutability or direct module-to-module access. `AppContext` owns the core async I/O runtime (`IoRuntime`, backed by Tokio), `FrameTime`, private access-controlled singleton resources, and a private double-buffered broadcast event bus. `WindowDisplay` is currently the only rendering module: in `Module::init` it runs winit's blocking event loop with an internal `ApplicationHandler` that creates a shared (`Arc`) window on resume and a single `State` struct owning the window handle, the GPU device and `'static` surface, the render pipeline, the scene, the camera and the keyboard state, emitting `AppExit::Success` when the window closes. No other crate holds GPU objects.
 
 ## Frame and data flow
 
@@ -47,7 +47,7 @@ flowchart TD
     update --> render["render<br/>one forward pass, then present"]
 ```
 
-`App::run` starts each module in load order, and `WindowDisplay` runs winit's event loop inside that call. Key events update the keyboard state. Each redraw moves the camera from that state, uploads the camera matrix, and draws the scene in one forward render pass. Shaders are read from the source tree at run time, and models and textures from Cargo's build output folder (`OUT_DIR`).
+`App::run` runs each module's `setup` in registration order, hands off to the active `Runner` (default `HeadlessRunner`), which calls `init_modules` and ticks `update` until `AppExit`, and then runs `shutdown` in reverse registration order. Until Stage 0 A4 introduces `WindowRunner`, `WindowDisplay` runs winit's event loop inside `init` and emits `AppExit::Success` when the window closes. Key events update the keyboard state. Each redraw moves the camera from that state, uploads the camera matrix, and draws the scene in one forward render pass. Shaders are read from the source tree at run time, and models and textures from Cargo's build output folder (`OUT_DIR`).
 
 ## Rules that span crates
 
@@ -59,7 +59,7 @@ flowchart TD
 
 What the current design does not support, measured against the rendering roadmap's rules.
 
-- `Module::init` holds the event loop and never returns, so `Module::update` never runs and a module loaded after `WindowDisplay` never starts.
+- `WindowDisplay::init` still holds winit's blocking event loop until Stage 0 A4 moves windowing into `WindowRunner`, so modules registered alongside `WindowDisplay` do not tick during windowed execution yet.
 - The renderer is not a function of a per-frame description: device, surface, pipeline, scene and camera are one struct, with no headless path and no pass list.
 - Shaders and assets are located through paths on the machine that built the code, and the example runs only with `OUT_DIR` set by hand.
 - `eqx_render` holds no code.

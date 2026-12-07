@@ -6,7 +6,7 @@ use crate::primitives::{
 use crate::primitives::{Model, ModelRender};
 use crate::resource::{file_name_to_path, load_model, load_texture};
 use crate::texture::Texture;
-use eqx_app::prelude::{IoRuntime, Module};
+use eqx_core::prelude::{AppContext, AppExit, IoRuntime, Module};
 use eqx_utils::{
     input::{Input, KeyState},
     shader_src_from,
@@ -538,16 +538,13 @@ impl ApplicationHandler for DisplayHandler<'_> {
 pub struct WindowDisplay {}
 
 impl Module for WindowDisplay {
-    fn setup(&mut self) {}
-
-    fn init(&mut self, runtime: &IoRuntime) {
+    fn init(&mut self, ctx: &mut AppContext) {
         let event_loop = EventLoop::new().unwrap();
         let mut handler = DisplayHandler {
-            runtime,
+            runtime: ctx.io(),
             state: None,
         };
         event_loop.run_app(&mut handler).unwrap();
+        ctx.send_event(AppExit::Success);
     }
-
-    fn update(&mut self, _runtime: &IoRuntime) {}
 }
