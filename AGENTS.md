@@ -4,7 +4,7 @@ This file is the shared project-wide guidance for all coding-agent sessions work
 
 ## Repository layout
 
-Equivarx is a Rust game engine: a Cargo workspace whose root package `equivarx` re-exports `eqx_prelude::prelude::*` -- the `eqx_core` runtime substrate and `WindowDisplay`. Rendering goes through wgpu and windowing through winit. Equivarx is heavily developed by agents, so treat it as your own repository and maintain it properly.
+Equivarx is a Rust game engine: a Cargo workspace whose root package `equivarx` re-exports `eqx_prelude::prelude::*` (the curated everyday types from `eqx_core` and `eqx_window`) along with the `prelude`, `core`, and `window` modules. Rendering goes through wgpu and windowing through winit. Equivarx is heavily developed by agents, so treat it as your own repository and maintain it properly.
 
 - `AGENTS.md` -- this file, the shared project instructions for all harnesses.
 - `CLAUDE.md` -- Claude Code-specific instructions; imports `AGENTS.md` and `docs/memory/MEMORY.md`.

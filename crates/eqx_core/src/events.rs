@@ -3,12 +3,15 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-/// Marker trait for broadcast event payloads sent through
+/// Marker trait for lightweight broadcast event payloads sent through
 /// [`crate::context::AppContext`].
 ///
 /// Intentionally has no blanket implementation so event types remain distinct
-/// from [`crate::resources::Resource`] singletons at compile time.
-pub trait Event: Send + Sync + 'static {}
+/// from [`crate::resources::Resource`] singletons at compile time. Requires
+/// [`Clone`] so consumers can collect owned event batches without borrowing
+/// `AppContext` across resource mutations; heavy or unique state belongs in a
+/// [`crate::resources::Resource`].
+pub trait Event: Clone + Send + Sync + 'static {}
 
 /// Per-consumer bookmark tracking the next unread sequence number for events of
 /// type `E`.
@@ -196,10 +199,11 @@ impl Events {
 mod tests {
     use super::{Event, EventCursor, Events};
 
-    #[derive(Debug, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     struct Ping(u32);
     impl Event for Ping {}
 
+    #[derive(Clone)]
     struct OpaqueEvent;
     impl Event for OpaqueEvent {}
 

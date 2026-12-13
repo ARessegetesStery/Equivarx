@@ -24,7 +24,7 @@ flowchart TD
 |---|---|
 | `hello_cube` | Example binary that runs the engine through `App` |
 | `equivarx` | Root package: the engine's public API, re-exported from `eqx_prelude` |
-| `eqx_prelude` | Gathers each crate's public items into one prelude |
+| `eqx_prelude` | Gathers each crate's curated prelude and re-exports engine crates as named modules (`core`, `window`) |
 | `eqx_core` | Core runtime substrate: `App`, `AppContext`, `Module` lifecycle, pluggable `Runner` (default headless), access-controlled singleton resources, exact-once broadcast events, `FrameTime`, `AppExit`, and `IoRuntime` |
 | `eqx_window` | Window, GPU device and surface, the render loop, and basic rendering (camera, meshes, textures, asset loading) |
 | `eqx_utils` | Utilities shared by engine crates: keyboard state, shader and asset path lookup |

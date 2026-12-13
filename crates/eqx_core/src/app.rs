@@ -2,11 +2,11 @@ use crate::context::AppContext;
 use crate::events::EventCursor;
 use crate::exit::AppExit;
 use crate::module::{Module, ModuleId};
-use crate::resources::{Resource, ResourceAccess, ResourceOwner};
+use crate::resources::{Resource, ResourceOwner, ResourcePermission};
 use crate::runner::{HeadlessRunner, Runner};
 use crate::runtime::IoRuntime;
 use crate::time::{ClockDriver, FrameClock};
-use log::{error, info, warn, LevelFilter};
+use log::{info, warn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LifecyclePhase {
@@ -37,12 +37,12 @@ pub struct App {
 }
 
 impl App {
-    /// Initializes logging (ignoring already-initialized errors in multi-test
-    /// processes) and creates a new unstarted `App` with [`IoRuntime`],
-    /// [`FrameClock::WallClock`], and [`HeadlessRunner`].
+    /// Initializes logging from `RUST_LOG` (defaulting to `info`, and ignoring
+    /// already-initialized errors in multi-test processes) and creates a new
+    /// unstarted `App` with [`IoRuntime`], [`FrameClock::WallClock`], and
+    /// [`HeadlessRunner`].
     pub fn init() -> Self {
-        let _ = env_logger::builder()
-            .filter(None, LevelFilter::Info)
+        let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
             .try_init();
         let runtime = IoRuntime::init();
         info!("App initialized");
@@ -65,20 +65,12 @@ impl App {
     /// Panics if called after [`App::run`] has started.
     pub fn add_module(&mut self, module: impl Module + 'static) -> &mut Self {
         self.assert_unstarted("App::add_module");
-        self.push_module(Box::new(module));
-        self
-    }
-
-    /// Registers a list of boxed modules in execution order.
-    ///
-    /// # Panics
-    ///
-    /// Panics if called after [`App::run`] has started.
-    pub fn load_modules(&mut self, modules: Vec<Box<dyn Module>>) -> &mut Self {
-        self.assert_unstarted("App::load_modules");
-        for module in modules {
-            self.push_module(module);
-        }
+        let id = ModuleId::new(self.next_module_id);
+        self.next_module_id += 1;
+        self.modules.push(RegisteredModule {
+            id,
+            module: Box::new(module),
+        });
         self
     }
 
@@ -91,11 +83,11 @@ impl App {
     pub fn insert_resource<R: Resource>(
         &mut self,
         resource: R,
-        access: ResourceAccess,
+        permission: ResourcePermission,
     ) -> &mut Self {
         self.assert_unstarted("App::insert_resource");
         self.context
-            .insert_resource(resource, access)
+            .insert_resource(resource, permission)
             .unwrap_or_else(|err| {
                 panic!(
                     "App::insert_resource failed for {}: {err}",
@@ -142,8 +134,19 @@ impl App {
         &self.context
     }
 
-    /// Returns a mutable reference to [`AppContext`] with host ownership.
+    /// Returns a mutable reference to [`AppContext`] with the current active
+    /// ownership (host before [`App::run`], or runner inside [`Runner::run`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if called after [`App::run`] has finished (including after a
+    /// caught panic during [`App::run`]).
     pub fn context_mut(&mut self) -> &mut AppContext {
+        assert_ne!(
+            self.phase,
+            LifecyclePhase::ShutDown,
+            "App::context_mut called on a finished App"
+        );
         &mut self.context
     }
 
@@ -152,8 +155,12 @@ impl App {
     ///
     /// Intended for [`Runner`] implementations once their host environment is
     /// ready. Calling on an already-initialized `App` logs a warning and
-    /// no-ops; calling on a finished or unstarted `App` logs an error and
-    /// no-ops.
+    /// no-ops (to tolerate repeated platform resume callbacks).
+    ///
+    /// # Panics
+    ///
+    /// Panics if called before [`App::run`] starts or after [`App::run`] has
+    /// finished.
     pub fn init_modules(&mut self) {
         match self.phase {
             LifecyclePhase::SetUp => {
@@ -170,11 +177,8 @@ impl App {
             LifecyclePhase::Running => {
                 warn!("App::init_modules called when modules are already initialized; ignoring");
             }
-            LifecyclePhase::ShutDown => {
-                error!("App::init_modules called on a finished App; ignoring");
-            }
-            LifecyclePhase::Unstarted => {
-                error!("App::init_modules called before App::run(); ignoring");
+            LifecyclePhase::ShutDown | LifecyclePhase::Unstarted => {
+                panic!("App::init_modules called in invalid phase {:?}", self.phase);
             }
         }
     }
@@ -182,6 +186,11 @@ impl App {
     /// Executes one frame tick: polls pending exit, rotates event buffers,
     /// advances the frame clock, runs [`Module::update`] in registration
     /// order, and returns any observed [`AppExit`].
+    ///
+    /// Rotating event buffers at the start of `tick` gives events emitted
+    /// between ticks (by a [`Runner`], or during `setup`/`init`) a one-tick
+    /// lifetime, while events emitted during [`Module::update`] remain
+    /// readable for the rest of the current tick and all of the next tick.
     ///
     /// # Panics
     ///
@@ -222,36 +231,49 @@ impl App {
 
     /// Runs module setup, hands control to the configured [`Runner`] (default
     /// [`HeadlessRunner`]), runs reverse-order module shutdown, and returns
-    /// the final [`AppExit`].
+    /// the reconciled [`AppExit`].
     ///
     /// If any module emits [`AppExit`] during [`Module::setup`], remaining
     /// setup hooks, the runner, [`Module::init`], and [`Module::shutdown`] are
-    /// skipped and that exit status is returned immediately.
+    /// skipped and that exit status is returned immediately. Otherwise, the
+    /// runner's return value is reconciled with any [`AppExit`] emitted before
+    /// or during shutdown (`AppExit::Error` overrides `AppExit::Success`,
+    /// preserving the first error code). Once `run` returns (or unwinds from a
+    /// panic), the `App` transitions permanently to the finished phase so
+    /// further lifecycle or mutating calls panic.
     ///
     /// # Panics
     ///
     /// Panics if called more than once on the same `App`.
     pub fn run(&mut self) -> AppExit {
         self.assert_unstarted("App::run");
-        self.setup_modules();
-        if let Some(exit) = self.exit {
-            self.phase = LifecyclePhase::ShutDown;
+        let run_guard = RunPhaseGuard { app: self };
+        let app = &mut *run_guard.app;
+
+        app.poll_exit();
+        if let Some(exit) = app.exit {
             return exit;
         }
 
-        let runner = self
+        app.setup_modules();
+        if let Some(exit) = app.exit {
+            return exit;
+        }
+
+        let runner = app
             .runner
             .take()
             .unwrap_or_else(|| Box::new(HeadlessRunner));
-        let exit = runner.run(self);
-        self.shutdown_modules();
-        exit
-    }
 
-    fn push_module(&mut self, module: Box<dyn Module>) {
-        let id = ModuleId::new(self.next_module_id);
-        self.next_module_id += 1;
-        self.modules.push(RegisteredModule { id, module });
+        app.context.set_owner(ResourceOwner::Runner);
+        let runner_exit = runner.run(app);
+        app.context.set_owner(ResourceOwner::Host);
+
+        app.poll_exit();
+        merge_exit(&mut app.exit, runner_exit);
+        app.shutdown_modules();
+        app.poll_exit();
+        app.exit.unwrap_or(runner_exit)
     }
 
     fn assert_unstarted(&self, caller: &str) {
@@ -294,16 +316,31 @@ impl App {
     }
 }
 
+fn merge_exit(slot: &mut Option<AppExit>, incoming: AppExit) {
+    match (*slot, incoming) {
+        (None, ev) => *slot = Some(ev),
+        (Some(AppExit::Success), ev @ AppExit::Error(_)) => *slot = Some(ev),
+        (Some(AppExit::Success), AppExit::Success) | (Some(AppExit::Error(_)), _) => {}
+    }
+}
+
 fn poll_exit_into(
     context: &AppContext,
     exit_cursor: &mut EventCursor<AppExit>,
     exit: &mut Option<AppExit>,
 ) {
     for &event in context.read_events(exit_cursor) {
-        match (*exit, event) {
-            (None, ev) => *exit = Some(ev),
-            (Some(AppExit::Success), ev @ AppExit::Error(_)) => *exit = Some(ev),
-            (Some(AppExit::Success), AppExit::Success) | (Some(AppExit::Error(_)), _) => {}
-        }
+        merge_exit(exit, event);
+    }
+}
+
+struct RunPhaseGuard<'a> {
+    app: &'a mut App,
+}
+
+impl Drop for RunPhaseGuard<'_> {
+    fn drop(&mut self) {
+        self.app.phase = LifecyclePhase::ShutDown;
+        self.app.context.set_owner(ResourceOwner::Host);
     }
 }

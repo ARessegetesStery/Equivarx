@@ -1,26 +1,14 @@
 use crate::context::AppContext;
-use std::fmt;
 
 /// Unique monotonic identifier assigned by [`crate::app::App`] to each
 /// registered [`Module`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ModuleId(u64);
+pub(crate) struct ModuleId(u64);
 
 impl ModuleId {
     /// Creates a new identifier from a raw monotonic counter value.
     pub(crate) fn new(raw: u64) -> Self {
         Self(raw)
-    }
-
-    /// Returns the raw numeric value of this module identifier.
-    pub fn as_u64(self) -> u64 {
-        self.0
-    }
-}
-
-impl fmt::Display for ModuleId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ModuleId({})", self.0)
     }
 }
 

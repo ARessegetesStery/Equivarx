@@ -1,8 +1,10 @@
 use eqx_core::prelude::{
-    App, AppContext, AppExit, Event, EventCursor, FrameClock, Module, Resource, ResourceAccess,
-    ResourceAccessError, Runner,
+    App, AppContext, AppExit, Event, EventCursor, FrameClock, Module, Resource, ResourcePermission,
+    Runner,
 };
+use eqx_core::resources;
 use std::num::NonZeroU8;
+use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
@@ -88,8 +90,8 @@ fn lifecycle_order_startup_resource_visibility_and_fixed_clock() {
     // Register modules BEFORE inserting StartupConfig to verify deferred setup sees it.
     app.add_module(LifecycleModule::new("A", None))
         .add_module(LifecycleModule::new("B", Some(5)))
-        .insert_resource(Trace::default(), ResourceAccess::ReadWrite)
-        .insert_resource(StartupConfig(42), ResourceAccess::ReadOnly)
+        .insert_resource(Trace::default(), ResourcePermission::ReadWrite)
+        .insert_resource(StartupConfig(42), ResourcePermission::ReadOnly)
         .with_clock(FrameClock::FixedStep(step));
 
     let exit = app.run();
@@ -144,10 +146,12 @@ fn cross_module_exact_once_delivery_and_two_frame_expiry() {
         fn update(&mut self, ctx: &mut AppContext) {
             let frame = ctx.time().frame_count();
             if frame <= self.idle_after_frame {
-                let vals: Vec<u32> = ctx.read_events(&mut self.cursor).map(|e| e.0).collect();
-                let out = ctx.resource_mut::<ReceivedValues>().unwrap().unwrap();
-                for v in vals {
-                    out.0.push((frame, v));
+                for ev in ctx.collect_events(&mut self.cursor) {
+                    ctx.resource_mut::<ReceivedValues>()
+                        .unwrap()
+                        .unwrap()
+                        .0
+                        .push((frame, ev.0));
                 }
             }
         }
@@ -172,7 +176,7 @@ fn cross_module_exact_once_delivery_and_two_frame_expiry() {
 
     // Part 1: B emits on frames 1..=3; A (registered earlier) receives 2 events across frames 1..=3.
     let mut app = App::init();
-    app.insert_resource(ReceivedValues::default(), ResourceAccess::ReadWrite)
+    app.insert_resource(ReceivedValues::default(), ResourcePermission::ReadWrite)
         .add_module(EarlyReader {
             cursor: EventCursor::default(),
             idle_after_frame: 3,
@@ -197,10 +201,10 @@ fn cross_module_exact_once_delivery_and_two_frame_expiry() {
     assert_eq!(expiry_app.run(), AppExit::Success);
 
     let mut fresh_cursor = EventCursor::<TickSignal>::default();
-    assert_eq!(
-        expiry_app.context().read_events(&mut fresh_cursor).count(),
-        0
-    );
+    assert!(expiry_app
+        .context()
+        .collect_events(&mut fresh_cursor)
+        .is_empty());
 }
 
 #[test]
@@ -288,7 +292,7 @@ fn exit_in_setup_aborts_immediately_before_remaining_setup_runner_init_and_shutd
     }
 
     let mut app = App::init();
-    app.insert_resource(Trace::default(), ResourceAccess::ReadWrite)
+    app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
         .with_runner(MustNotRunRunner)
         .add_module(SetupAbortModule {
             label: "First",
@@ -304,6 +308,34 @@ fn exit_in_setup_aborts_immediately_before_remaining_setup_runner_init_and_shutd
         app.context().resource::<Trace>().unwrap().0,
         vec!["First:setup"]
     );
+    assert!(panic::catch_unwind(AssertUnwindSafe(|| app.init_modules())).is_err());
+    assert!(panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = app.context_mut();
+    }))
+    .is_err());
+
+    // Pre-run AppExit emitted before App::run skips all setup hooks and the runner.
+    let mut pre_exit_app = App::init();
+    pre_exit_app
+        .insert_resource(Trace::default(), ResourcePermission::ReadWrite)
+        .with_runner(MustNotRunRunner)
+        .add_module(SetupAbortModule {
+            label: "First",
+            abort_code: None,
+        });
+    pre_exit_app
+        .context_mut()
+        .send_event(AppExit::Error(NonZeroU8::new(5).unwrap()));
+    assert_eq!(
+        pre_exit_app.run(),
+        AppExit::Error(NonZeroU8::new(5).unwrap())
+    );
+    assert!(pre_exit_app
+        .context()
+        .resource::<Trace>()
+        .unwrap()
+        .0
+        .is_empty());
 }
 
 #[test]
@@ -343,7 +375,7 @@ fn exit_in_init_skips_updates_and_runs_reverse_shutdown() {
     }
 
     let mut app = App::init();
-    app.insert_resource(Trace::default(), ResourceAccess::ReadWrite)
+    app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
         .add_module(InitExitModule {
             label: "A",
             emit_exit: true,
@@ -385,10 +417,12 @@ fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
     impl Module for InputConsumer {
         fn update(&mut self, ctx: &mut AppContext) {
             let frame = ctx.time().frame_count();
-            let inputs: Vec<u32> = ctx.read_events(&mut self.cursor).map(|e| e.0).collect();
-            let out = ctx.resource_mut::<ReceivedValues>().unwrap().unwrap();
-            for val in inputs {
-                out.0.push((frame, val));
+            for ev in ctx.collect_events(&mut self.cursor) {
+                ctx.resource_mut::<ReceivedValues>()
+                    .unwrap()
+                    .unwrap()
+                    .0
+                    .push((frame, ev.0));
             }
         }
 
@@ -415,8 +449,8 @@ fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
     }
 
     let mut app = App::init();
-    app.insert_resource(Trace::default(), ResourceAccess::ReadWrite)
-        .insert_resource(ReceivedValues::default(), ResourceAccess::ReadWrite)
+    app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
+        .insert_resource(ReceivedValues::default(), ResourcePermission::ReadWrite)
         .add_module(InputConsumer {
             cursor: EventCursor::default(),
         })
@@ -428,10 +462,10 @@ fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
         vec![(1, 77)]
     );
     let mut fresh_input_cursor = EventCursor::<HostInput>::default();
-    assert_eq!(
-        app.context().read_events(&mut fresh_input_cursor).count(),
-        0
-    );
+    assert!(app
+        .context()
+        .collect_events(&mut fresh_input_cursor)
+        .is_empty());
     assert_eq!(
         app.context().resource::<Trace>().unwrap().0,
         vec!["shutdown"]
@@ -439,7 +473,11 @@ fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
 }
 
 #[test]
-fn module_ownership_and_resource_access_are_enforced_across_modules_and_host() {
+fn module_ownership_and_resource_permission_are_enforced_across_host_runner_and_modules() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct RunnerState(u32);
+    impl Resource for RunnerState {}
+
     #[derive(Debug, PartialEq, Eq)]
     struct OwnerReadOnly(u32);
     impl Resource for OwnerReadOnly {}
@@ -451,9 +489,9 @@ fn module_ownership_and_resource_access_are_enforced_across_modules_and_host() {
     struct OwnerModule;
     impl Module for OwnerModule {
         fn setup(&mut self, ctx: &mut AppContext) {
-            ctx.insert_resource(OwnerReadOnly(10), ResourceAccess::ReadOnly)
+            ctx.insert_resource(OwnerReadOnly(10), ResourcePermission::ReadOnly)
                 .unwrap();
-            ctx.insert_resource(OwnerReadWrite(1), ResourceAccess::ReadWrite)
+            ctx.insert_resource(OwnerReadWrite(1), ResourcePermission::ReadWrite)
                 .unwrap();
         }
 
@@ -463,6 +501,15 @@ fn module_ownership_and_resource_access_are_enforced_across_modules_and_host() {
             assert_eq!(
                 ctx.remove_resource::<OwnerReadWrite>(),
                 Ok(Some(OwnerReadWrite(2)))
+            );
+            // Module cannot mutate or remove Runner-owned ReadOnly resource.
+            assert_eq!(
+                ctx.resource_mut::<RunnerState>(),
+                Err(resources::Error::ReadOnly)
+            );
+            assert_eq!(
+                ctx.remove_resource::<RunnerState>(),
+                Err(resources::Error::OwnerOnlyRemoval)
             );
             ctx.send_event(AppExit::Success);
         }
@@ -474,37 +521,74 @@ fn module_ownership_and_resource_access_are_enforced_across_modules_and_host() {
             assert_eq!(ctx.resource::<OwnerReadOnly>(), Some(&OwnerReadOnly(10)));
             assert_eq!(
                 ctx.resource_mut::<OwnerReadOnly>(),
-                Err(ResourceAccessError::ReadOnly)
+                Err(resources::Error::ReadOnly)
             );
             assert_eq!(
                 ctx.remove_resource::<OwnerReadOnly>(),
-                Err(ResourceAccessError::NotPublic)
+                Err(resources::Error::OwnerOnlyRemoval)
             );
             assert_eq!(
                 ctx.remove_resource::<OwnerReadWrite>(),
-                Err(ResourceAccessError::NotPublic)
+                Err(resources::Error::OwnerOnlyRemoval)
             );
             // Non-owner may mutate ReadWrite resource.
             ctx.resource_mut::<OwnerReadWrite>().unwrap().unwrap().0 += 1;
         }
     }
 
+    struct OwnershipCheckingRunner;
+    impl Runner for OwnershipCheckingRunner {
+        fn run(self: Box<Self>, app: &mut App) -> AppExit {
+            // Runner cannot mutate or remove Host-owned ReadOnly startup config.
+            assert_eq!(
+                app.context_mut().resource_mut::<StartupConfig>(),
+                Err(resources::Error::ReadOnly)
+            );
+            assert_eq!(
+                app.context_mut().remove_resource::<StartupConfig>(),
+                Err(resources::Error::OwnerOnlyRemoval)
+            );
+            // Runner owns resources it inserts.
+            app.context_mut()
+                .insert_resource(RunnerState(100), ResourcePermission::ReadOnly)
+                .unwrap();
+
+            app.init_modules();
+            let exit = app.tick().expect("OwnerModule emitted AppExit");
+
+            // Active owner must restore to Runner after module hooks: Runner can mutate
+            // its own ReadOnly resource, and cannot mutate/remove a module's ReadOnly resource.
+            app.context_mut()
+                .resource_mut::<RunnerState>()
+                .unwrap()
+                .unwrap()
+                .0 += 1;
+            assert_eq!(
+                app.context_mut().resource_mut::<OwnerReadOnly>(),
+                Err(resources::Error::ReadOnly)
+            );
+            assert_eq!(
+                app.context_mut().remove_resource::<OwnerReadOnly>(),
+                Err(resources::Error::OwnerOnlyRemoval)
+            );
+            exit
+        }
+    }
+
     let mut app = App::init();
-    app.add_module(OwnerModule).add_module(OtherModule);
+    app.insert_resource(StartupConfig(42), ResourcePermission::ReadOnly)
+        .add_module(OwnerModule)
+        .add_module(OtherModule)
+        .with_runner(OwnershipCheckingRunner);
     assert_eq!(app.run(), AppExit::Success);
 
-    // Outside module hooks, active_owner must be restored to Host (cannot mutate module's ReadOnly).
     assert_eq!(
         app.context().resource::<OwnerReadOnly>(),
         Some(&OwnerReadOnly(15))
     );
     assert_eq!(
-        app.context_mut().resource_mut::<OwnerReadOnly>(),
-        Err(ResourceAccessError::ReadOnly)
-    );
-    assert_eq!(
-        app.context_mut().remove_resource::<OwnerReadOnly>(),
-        Err(ResourceAccessError::NotPublic)
+        app.context().resource::<RunnerState>(),
+        Some(&RunnerState(101))
     );
 }
 
@@ -518,7 +602,7 @@ fn custom_runner_returning_before_init_skips_shutdown_and_finishes_app() {
     }
 
     let mut app = App::init();
-    app.insert_resource(Trace::default(), ResourceAccess::ReadWrite)
+    app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
         .add_module(LifecycleModule::new("A", None))
         .with_runner(EarlyReturnRunner);
 
@@ -527,26 +611,206 @@ fn custom_runner_returning_before_init_skips_shutdown_and_finishes_app() {
         app.context().resource::<Trace>().unwrap().0,
         vec!["A:setup:None"]
     );
+    assert!(panic::catch_unwind(AssertUnwindSafe(|| app.init_modules())).is_err());
+    assert!(panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = app.context_mut();
+    }))
+    .is_err());
+}
 
-    // App must be in ShutDown phase, so init_modules() is a no-op.
-    app.init_modules();
+#[test]
+fn repeated_init_modules_while_running_is_noop() {
+    struct DoubleResumeRunner;
+    impl Runner for DoubleResumeRunner {
+        fn run(self: Box<Self>, app: &mut App) -> AppExit {
+            app.init_modules();
+            app.init_modules();
+            AppExit::Success
+        }
+    }
+
+    let mut app = App::init();
+    app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
+        .add_module(LifecycleModule::new("A", None))
+        .with_runner(DoubleResumeRunner);
+
+    assert_eq!(app.run(), AppExit::Success);
     assert_eq!(
         app.context().resource::<Trace>().unwrap().0,
-        vec!["A:setup:None"]
+        vec!["A:setup:None", "A:init", "A:shutdown"]
     );
 }
 
 #[test]
-fn init_modules_on_finished_app_is_noop_and_does_not_rerun_init() {
+#[should_panic(expected = "App::init_modules called in invalid phase")]
+fn init_modules_before_run_panics() {
     let mut app = App::init();
-    app.insert_resource(Trace::default(), ResourceAccess::ReadWrite)
+    app.init_modules();
+}
+
+#[test]
+#[should_panic(expected = "App::init_modules called in invalid phase")]
+fn init_modules_on_finished_app_panics() {
+    let mut app = App::init();
+    app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
         .add_module(LifecycleModule::new("A", Some(1)));
 
     assert_eq!(app.run(), AppExit::Success);
-    let before = app.context().resource::<Trace>().unwrap().0.clone();
-
     app.init_modules();
-    assert_eq!(app.context().resource::<Trace>().unwrap().0, before);
+}
+
+#[test]
+#[should_panic(expected = "App::context_mut called on a finished App")]
+fn context_mut_on_finished_app_panics() {
+    let mut app = App::init();
+    assert_eq!(app.run(), AppExit::Success);
+    let _ = app.context_mut();
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        String::new()
+    }
+}
+
+#[test]
+fn caught_panic_during_run_marks_app_finished() {
+    struct PanickingOnceModule {
+        panicked: bool,
+    }
+    impl Module for PanickingOnceModule {
+        fn update(&mut self, _ctx: &mut AppContext) {
+            if !self.panicked {
+                self.panicked = true;
+                panic!("simulated module failure");
+            }
+        }
+    }
+
+    let mut app = App::init();
+    app.add_module(PanickingOnceModule { panicked: false });
+
+    let run_err = panic::catch_unwind(AssertUnwindSafe(|| app.run())).unwrap_err();
+    assert!(panic_message(run_err).contains("simulated module failure"));
+
+    let tick_err = panic::catch_unwind(AssertUnwindSafe(|| app.tick())).unwrap_err();
+    assert!(panic_message(tick_err).contains("App::tick called in invalid phase ShutDown"));
+
+    let init_err = panic::catch_unwind(AssertUnwindSafe(|| app.init_modules())).unwrap_err();
+    assert!(panic_message(init_err).contains("App::init_modules called in invalid phase ShutDown"));
+
+    let ctx_mut_err = panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = app.context_mut();
+    }))
+    .unwrap_err();
+    assert!(panic_message(ctx_mut_err).contains("App::context_mut called on a finished App"));
+
+    let rerun_err = panic::catch_unwind(AssertUnwindSafe(|| app.run())).unwrap_err();
+    assert!(panic_message(rerun_err).contains("App::run called in invalid phase ShutDown"));
+
+    // Post-run inspection remains usable.
+    assert_eq!(app.module_count(), 1);
+    assert_eq!(app.context().time().frame_count(), 1);
+    assert_eq!(app.exit_status(), None);
+    let _ = app.runtime();
+}
+
+#[test]
+fn exit_reconciliation_merges_runner_and_shutdown_errors() {
+    let err_2 = AppExit::Error(NonZeroU8::new(2).unwrap());
+    let err_4 = AppExit::Error(NonZeroU8::new(4).unwrap());
+    let err_5 = AppExit::Error(NonZeroU8::new(5).unwrap());
+    let err_7 = AppExit::Error(NonZeroU8::new(7).unwrap());
+    let err_9 = AppExit::Error(NonZeroU8::new(9).unwrap());
+
+    struct UpdateErrorModule(AppExit);
+    impl Module for UpdateErrorModule {
+        fn update(&mut self, ctx: &mut AppContext) {
+            ctx.send_event(self.0);
+        }
+    }
+
+    struct ShutdownErrorModule(AppExit);
+    impl Module for ShutdownErrorModule {
+        fn shutdown(&mut self, ctx: &mut AppContext) {
+            ctx.send_event(self.0);
+        }
+    }
+
+    struct FixedReturnRunner {
+        run_one_tick: bool,
+        unpolled_bus_exit: Option<AppExit>,
+        returned_exit: AppExit,
+    }
+    impl Runner for FixedReturnRunner {
+        fn run(self: Box<Self>, app: &mut App) -> AppExit {
+            app.init_modules();
+            if self.run_one_tick {
+                let _ = app.tick();
+            }
+            if let Some(ev) = self.unpolled_bus_exit {
+                app.context_mut().send_event(ev);
+            }
+            self.returned_exit
+        }
+    }
+
+    // Runner returning Success must not mask a module's AppExit::Error.
+    let mut app_a = App::init();
+    app_a
+        .add_module(UpdateErrorModule(err_7))
+        .with_runner(FixedReturnRunner {
+            run_one_tick: true,
+            unpolled_bus_exit: None,
+            returned_exit: AppExit::Success,
+        });
+    assert_eq!(app_a.run(), err_7);
+
+    // Error emitted during shutdown overrides Runner's Success.
+    let mut app_b = App::init();
+    app_b
+        .add_module(ShutdownErrorModule(err_9))
+        .with_runner(FixedReturnRunner {
+            run_one_tick: false,
+            unpolled_bus_exit: None,
+            returned_exit: AppExit::Success,
+        });
+    assert_eq!(app_b.run(), err_9);
+
+    // Runner's Error is preserved over a later shutdown Error (first error wins).
+    let mut app_c = App::init();
+    app_c
+        .add_module(ShutdownErrorModule(err_9))
+        .with_runner(FixedReturnRunner {
+            run_one_tick: false,
+            unpolled_bus_exit: None,
+            returned_exit: err_4,
+        });
+    assert_eq!(app_c.run(), err_4);
+
+    // Unpolled AppExit::Error sent on the bus before runner returns beats a later runner Error.
+    let mut app_d = App::init();
+    app_d.with_runner(FixedReturnRunner {
+        run_one_tick: false,
+        unpolled_bus_exit: Some(err_2),
+        returned_exit: err_4,
+    });
+    assert_eq!(app_d.run(), err_2);
+
+    // Runner's Error upgrades an earlier module AppExit::Success.
+    let mut app_e = App::init();
+    app_e
+        .add_module(UpdateErrorModule(AppExit::Success))
+        .with_runner(FixedReturnRunner {
+            run_one_tick: true,
+            unpolled_bus_exit: None,
+            returned_exit: err_5,
+        });
+    assert_eq!(app_e.run(), err_5);
 }
 
 #[test]
@@ -576,6 +840,6 @@ fn ticking_before_init_panics() {
 #[should_panic(expected = "App::insert_resource failed")]
 fn duplicate_builder_insert_resource_panics() {
     let mut app = App::init();
-    app.insert_resource(StartupConfig(1), ResourceAccess::ReadOnly)
-        .insert_resource(StartupConfig(2), ResourceAccess::ReadOnly);
+    app.insert_resource(StartupConfig(1), ResourcePermission::ReadOnly)
+        .insert_resource(StartupConfig(2), ResourcePermission::ReadOnly);
 }

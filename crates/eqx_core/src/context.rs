@@ -1,5 +1,5 @@
 use crate::events::{Event, EventCursor, Events};
-use crate::resources::{Resource, ResourceAccess, ResourceAccessError, ResourceOwner, Resources};
+use crate::resources::{self, Resource, ResourceOwner, ResourcePermission, Resources};
 use crate::runtime::IoRuntime;
 use crate::time::FrameTime;
 
@@ -38,37 +38,38 @@ impl AppContext {
     }
 
     /// Inserts a new singleton resource owned by the currently executing
-    /// module (or the host outside module hooks).
+    /// module (or the host/runner outside module hooks).
     ///
-    /// Returns `Err(`[`ResourceAccessError::AlreadyExists`]`)` without modifying
+    /// Returns `Err(`[`resources::Error::AlreadyExists`]`)` without modifying
     /// the stored entry if a resource of type `R` is already present. To
     /// modify an existing resource, use [`Self::resource_mut`].
     ///
     /// Events cannot be inserted as resources:
     ///
     /// ```compile_fail,E0277
-    /// use eqx_core::prelude::{App, AppExit, ResourceAccess};
+    /// use eqx_core::prelude::{App, AppExit, ResourcePermission};
     ///
     /// let mut app = App::init();
     /// let _ = app
     ///     .context_mut()
-    ///     .insert_resource(AppExit::Success, ResourceAccess::ReadOnly);
+    ///     .insert_resource(AppExit::Success, ResourcePermission::ReadOnly);
     /// ```
     pub fn insert_resource<R: Resource>(
         &mut self,
         resource: R,
-        access: ResourceAccess,
-    ) -> Result<(), ResourceAccessError> {
-        self.resources.insert(self.active_owner, access, resource)
+        permission: ResourcePermission,
+    ) -> Result<(), resources::Error> {
+        self.resources
+            .insert(self.active_owner, permission, resource)
     }
 
     /// Removes and returns a singleton resource if present and permitted by
-    /// ownership and [`ResourceAccess`].
+    /// ownership and [`ResourcePermission`].
     ///
     /// Succeeds for the resource's owner or when the resource was inserted
-    /// with [`ResourceAccess::Public`]. Otherwise leaves the resource intact
-    /// and returns `Err(`[`ResourceAccessError::NotPublic`]`)`.
-    pub fn remove_resource<R: Resource>(&mut self) -> Result<Option<R>, ResourceAccessError> {
+    /// with [`ResourcePermission::Public`]. Otherwise leaves the resource
+    /// intact and returns `Err(`[`resources::Error::OwnerOnlyRemoval`]`)`.
+    pub fn remove_resource<R: Resource>(&mut self) -> Result<Option<R>, resources::Error> {
         self.resources.remove(self.active_owner)
     }
 
@@ -78,12 +79,12 @@ impl AppContext {
     }
 
     /// Returns a mutable reference to the resource of type `R`, if present and
-    /// permitted by ownership and [`ResourceAccess`].
+    /// permitted by ownership and [`ResourcePermission`].
     ///
-    /// Preserves the resource's original owner and access policy. Returns
-    /// `Err(`[`ResourceAccessError::ReadOnly`]`)` if a non-owner attempts to
-    /// mutably borrow a [`ResourceAccess::ReadOnly`] resource.
-    pub fn resource_mut<R: Resource>(&mut self) -> Result<Option<&mut R>, ResourceAccessError> {
+    /// Preserves the resource's original owner and permission policy. Returns
+    /// `Err(`[`resources::Error::ReadOnly`]`)` if a non-owner attempts to
+    /// mutably borrow a [`ResourcePermission::ReadOnly`] resource.
+    pub fn resource_mut<R: Resource>(&mut self) -> Result<Option<&mut R>, resources::Error> {
         self.resources.get_mut(self.active_owner)
     }
 
@@ -95,11 +96,18 @@ impl AppContext {
     /// Broadcasts an event of type `E` to all modules reading with an
     /// [`EventCursor<E>`].
     ///
+    /// Events sent during `Module::update` remain readable for the rest of the
+    /// current tick and all of the next tick (1-2 ticks). Events sent between
+    /// ticks (by a `Runner`, or during `setup`/`init`) are rotated into the
+    /// previous buffer at the start of the next `App::tick` and remain readable
+    /// for that immediately following tick.
+    ///
     /// Resources cannot be sent as events:
     ///
     /// ```compile_fail,E0277
     /// use eqx_core::prelude::{App, Resource};
     ///
+    /// #[derive(Clone)]
     /// struct MyResource;
     /// impl Resource for MyResource {}
     ///
@@ -110,13 +118,25 @@ impl AppContext {
         self.events.send(event);
     }
 
-    /// Iterates over unread events of type `E` for `cursor`, advancing
-    /// `cursor` by one sequence number for each yielded item.
-    pub fn read_events<'a, E: Event>(
+    /// Collects all unread events of type `E` for `cursor` into an owned
+    /// [`Vec`], advancing `cursor` past every returned event.
+    ///
+    /// Returns an empty [`Vec`] without allocating when there are no unread
+    /// events. Because the returned [`Vec`] owns its elements, callers can
+    /// mutate resources or send follow-up events while iterating over it.
+    pub fn collect_events<E: Event>(&self, cursor: &mut EventCursor<E>) -> Vec<E> {
+        self.events.read(cursor).cloned().collect()
+    }
+
+    pub(crate) fn read_events<'a, E: Event>(
         &'a self,
         cursor: &'a mut EventCursor<E>,
     ) -> impl Iterator<Item = &'a E> {
         self.events.read(cursor)
+    }
+
+    pub(crate) fn set_owner(&mut self, owner: ResourceOwner) {
+        self.active_owner = owner;
     }
 
     /// Temporarily switches `active_owner` for the duration of `f`, restoring

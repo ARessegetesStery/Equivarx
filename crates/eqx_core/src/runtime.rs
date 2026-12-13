@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-/// Core async I/O runtime owned by [`crate::prelude::App`].
+/// Core async I/O runtime owned by [`crate::app::App`].
 ///
 /// Wraps Tokio behind an engine-native interface so callers never depend on
 /// Tokio's runtime types or `#[tokio::main]`.
@@ -63,28 +63,28 @@ impl<T> TaskHandle<T> {
 }
 
 impl<T> Future for TaskHandle<T> {
-    type Output = Result<T, TaskJoinError>;
+    type Output = Result<T, JoinError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.inner)
             .poll(cx)
-            .map_err(|inner| TaskJoinError { inner })
+            .map_err(|inner| JoinError { inner })
     }
 }
 
 /// Error returned when a spawned task fails to run to completion (cancelled or panicked).
 #[derive(Debug)]
-pub struct TaskJoinError {
+pub struct JoinError {
     inner: tokio::task::JoinError,
 }
 
-impl fmt::Display for TaskJoinError {
+impl fmt::Display for JoinError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.inner, f)
     }
 }
 
-impl std::error::Error for TaskJoinError {
+impl std::error::Error for JoinError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.inner.source()
     }
