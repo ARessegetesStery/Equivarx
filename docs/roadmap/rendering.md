@@ -6,7 +6,7 @@ Paths starting with `occ/` are in the game's repository, `C:\_azima\occluscence\
 
 ## 1. Scope
 
-This roadmap covers surfaces, light, post-processing and mist in both of the game's worlds. Game engine systems (job system, world model, gameplay, collision, audio, moving the game in) belong to a separate engine roadmap that has not been written yet; Section 8 lists what it inherits.
+This roadmap covers surfaces, light, post-processing and mist in both of the game's worlds. Game engine systems (fixed-step simulation, collision, scripting/interface boundary, job system, world model, audio) live in `docs/roadmap/engine.md`. Engine Milestone 1 runs immediately after Stage 0 so greybox prototyping of Occluscence can begin in the external `occ` repository while Rendering Stages 1 to 7 advance in parallel; Section 8 summarizes the split.
 
 The end state is one continuous camera route that runs on budget and looks right: from an overlook across a landscape of mist, into a building, up to a mist wall, across the threshold, and through the mist side looking back at the physical world.
 
@@ -16,15 +16,15 @@ Settled with the owner on 2026-11-01, except where a row gives its own date. Reo
 
 | Decision | Reasoning |
 |---|---|
-| Rendering comes first; the engine roadmap takes its place after Stage 5 | Rendering holds the hardest planned features and most of what the owner wants to learn. The CPU has little to do yet: the game's spine and shroud cost about 0.1 ms per tick at 5x12 (`occ/docs/memory/shroud-next-steps.md`) |
+| Stage 0 and Engine Milestone 1 come first; then rendering and game advance in parallel across a stable interface (2026-12-16) | Supersedes the 2026-11-01 rendering-first-through-Stage-5 plan. Concrete progress is faster when engine and game move forward together. Engine Milestone 1 (`docs/roadmap/engine.md`) builds the greybox foundation and stable interface so `occ` can depend on an `equivarx` checkout; heavy engine systems (job system, full ECS, audio) stay deferred because the game's CPU tick is still about 0.1 ms (`occ/docs/memory/shroud-next-steps.md`) |
 | Target is the owner's machine: RTX 4070 Laptop GPU, i9-14900HX, 1080p, 60 fps | The project is for fun rather than for release (`occ/docs/memory/project-direction-for-fun.md`), and supporting weaker GPUs would rule out techniques |
 | All mist work shares about 5 ms of the 16.6 ms frame | Mist is the game's principal technical differentiator, but surfaces and post-processing also need room. Section 5 splits it |
-| Close mist inside architectur1e and landscape-scale far mist are both first-class | Both are essential to the game, and they are different problems (Section 4) |
+| Close mist inside architecture and landscape-scale far mist are both first-class | Both are essential to the game, and they are different problems (Section 4) |
 | The two worlds are two different rendering problems | They occupy the same space, but most rendering configuration differs between them. Do not design the mist side as a tint on the physical world |
 | The look is physically grounded, with deliberate breaks | This keeps a path-traced reference meaningful for checking and teaching. One-way transparency is the first deliberate break, because the design requires it and physical light transport cannot produce it |
 | Nothing is built beyond what Occluscence needs | No custom editor or general-purpose engine features; an in-game inspector for tuning. This keeps the target content feasible for one person |
 | Content is authored as code, not in a modelling tool (2026-11-11) | The owner judges content by eye and does not edit it by hand, so agents make every revision. An agent can revise a program that builds geometry in a small diff the owner can review, where a model file can only be replaced whole. One description also serves every consumer: the mesh to draw, the shape to collide with, and the field that shapes mist. The art direction of sparse geometry and silhouettes is within reach of this; hand-sculpted organic detail is not, and the game does not ask for it |
-| No mist rendering in Godot; the owner experiments with time mechanisms there | Mist shaders written against Godot would be thrown away. Findings from the time experiments feed Stages 5 and 7 |
+| No mist rendering in Godot; new gameplay and time experiments move to `occ` on Equivarx after Engine Milestone 1 (2026-12-16) | Mist shaders written against Godot would be thrown away. Earlier Godot time experiments still inform Stages 4 and 7, and new prototyping runs directly on Equivarx once Engine Milestone 1 lands |
 | Each concept is taught in conversation with the math derived, plus one or two primary sources | Owner's choice of learning format. Section 3 gives the procedure |
 | The graphics API stays wgpu | See `docs/memory/arch/engine-direction.md`. Propose something lower-level only if an algorithm needs what wgpu does not expose |
 | The in-window developer inspector uses `egui` (2026-12-02) | Immediate mode binds directly to live rendering parameters with minimal boilerplate and pure-Rust lock-step `wgpu 30.0` / `winit 0.30` support (`egui-wgpu` / `egui-winit` 0.38), avoiding retained-mode state-sync ceremony (`iced`) and C++ FFI (`imgui-rs`). Shipping game UI stays deferred to the engine roadmap |
@@ -82,10 +82,10 @@ The slices add up rather than overlap. wgpu exposes a single queue with no async
 
 - **Rasterize surfaces; raymarch mist in compute shaders.** Hardware ray tracing is not needed, and wgpu offers it only as an experimental feature.
 - **The renderer is a function of a per-frame description.** It receives the camera, lights, mesh instances, mist field descriptions and time, and knows nothing about game state. Test replays fill the description now, and the engine roadmap fills it later. Reversed replay in Stage 6 then becomes feeding recorded descriptions backward.
-- **Content is code.** The world the route passes through from Stage 1 on (the test building, terrain and placed mist masses) is described by programs kept as text in this repository. Meshes, collision shapes and mist fields are derived from those programs and never edited by hand, and no stage depends on a modelling tool. The renderer still receives only the per-frame description, which content code fills with mesh instances and mist field descriptions.
-- **GPU results never drive gameplay.** GPU simulation may differ across hardware and reading it back adds lag, either of which would break the game's deterministic replay (`occ/Impl-Doc.md`, cross-file rules). Gameplay reads a CPU-owned field, which the engine roadmap provides; GPU detail is visual only.
-- **One reference route.** A single camera path through one test world grows stage by stage: overlook, approach, interior, wall, crossing, mist side. Each stage adds its segment, and earlier segments become regression tests.
-- **The shroud arrives as recorded data, not as a port.** The game's harness already writes JSONL trajectories (`occ/game/utils/test_tools/headless_harness/trajectory_recorder.gd`) with per-tick `player`, `spine` and `shroud` positions, in ring-major grid order `r * C + c`. Replaying these gives real motion and keeps this roadmap independent of the engine roadmap.
+- **Content is code.** The world the route passes through (the test building, terrain and placed mist masses) is described by programs kept as text in this repository, building on the code-authored geometry foundation introduced in Engine Milestone 1 (`docs/roadmap/engine.md`). Meshes, collision shapes and mist fields are derived from those programs and never edited by hand, and no stage depends on a modelling tool. The renderer still receives only the per-frame description, which content code fills with mesh instances and mist field descriptions.
+- **GPU results never drive gameplay; one macro mist-density field feeds both.** GPU simulation may differ across hardware and reading it back adds lag, either of which would break the game's deterministic replay (`occ/Impl-Doc.md`, cross-file rules). Once volumetric mist arrives in Stages 2 to 4, both CPU gameplay (`occ`, mapping spatial density to local time-rate and rail cost) and GPU mist rendering (`Equivarx`) consume the same authored macro mist-density field description (volumes, density, stabilizer cutouts) passed in the per-frame description, and GPU-only detail (procedural erosion, curl flow, fluid wakes) stays bounded so it never shifts the readable visual edge away from the CPU boundary.
+- **One standalone reference route.** A single camera path through an internal test world in this repository grows stage by stage: overlook, approach, interior, wall, crossing, mist side. Each stage adds its segment, and earlier segments become regression tests, keeping `Equivarx` verifiable standalone without requiring an `occ` checkout.
+- **The shroud arrives as recorded data inside `Equivarx`, not as a game port.** Live shroud simulation stays in `occ`. For standalone rendering tests in `Equivarx`, recorded trajectories (either from Equivarx's own deterministic runs or existing JSONL trajectories from `occ/game/utils/test_tools/headless_harness/trajectory_recorder.gd` with per-tick `player`, `spine` and `shroud` positions in ring-major grid order `r * C + c`) provide real motion and keep this roadmap decoupled from `occ`.
 - **Avoid premature abstraction.** Close and far mist, and the physical and mist-side configurations, keep separate code rather than merging over same-layer or similar-data overlap; wait until a second caller needs the same behavior or propose the tradeoff to the owner first. See `docs/memory/arch/avoid-premature-abstraction.md`.
 - **Code placement.** Deep rendering algorithms such as mist go in `eqx_render`. Window and device setup stay in `eqx_window`.
 
@@ -94,16 +94,16 @@ The slices add up rather than overlap. wgpu exposes a single queue with no async
 | Stage | Part | Result |
 |---|---|---|
 | 0. The bench | A | A renderer that can be measured without anyone watching |
+| Engine Milestone 1 | -- | Greybox foundation and stable game interface (`docs/roadmap/engine.md`, rough draft settled after Stage 0) |
 | 1. Light and the image chain | A | A dark, deliberate-looking room with complete post-processing |
 | 2. Light in a medium | A | Grid fog checked against a path-traced reference |
 | 3. Close mist | A | A mist wall that holds up at arm's length |
-| 4. Far mist | A | Vistas and the dome, with seamless handover to close mist |
-| 5. Living mist and the shroud | A | Mist that moves and reacts, with the shroud inside it |
-| Engine roadmap | -- | Separate document (Section 8) |
+| 4. Living mist and the shroud | A | Mist that moves and reacts, with the shroud inside it |
+| 5. Far mist | A | Vistas and the dome, with seamless handover to close mist |
 | 6. The mist side | B | The second world, and a continuous crossing |
 | 7. Perception and time | B | Dizziness and time-reversal visuals |
 
-Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, so they can swap if the owner prefers. Part B follows the engine roadmap because it consumes what the engine provides: recorded world state and working time mechanics.
+Stage 0 and Engine Milestone 1 run first, after which `Equivarx` (rendering stages and later engine milestones as needed) and `occ` (game prototyping) advance in parallel across the stable engine boundary. Stages 4 and 5 both build on Stage 3 but not on each other, so they can still swap if priorities change; Stage 4 (living mist and the shroud) is ordered first because close-range mist interaction directly upgrades the early playable prototype before 2 km vistas are needed. Part B (Stages 6 and 7) starts once parallel game prototypes settle the mist side's visual target and time-reversal mechanics.
 
 ### Stage 0: The bench
 
@@ -131,12 +131,12 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 
 ### Stage 1: Light and the image chain
 
-**Goal.** Correct light on sparse surfaces, and a complete image chain for mist to plug into. Temporal anti-aliasing belongs here because Stages 2 and 3 depend on reusing samples across frames.
+**Goal.** Correct light on sparse surfaces, and a complete image chain for mist to plug into, upgrading the greybox shading baseline from Engine Milestone 1 without breaking existing game submission code. Temporal anti-aliasing belongs here because Stages 2 and 3 depend on reusing samples across frames.
 
 **Learn.** Radiance and irradiance; diffuse and GGX specular reflection; HDR and exposure; shadow maps, cascades and filtering; tonemapping; bloom; temporal anti-aliasing and motion vectors; reversed depth for kilometer ranges. Sources: RTR4 chapters 7 to 9; Pettineo; Karis; Jimenez; Gjoel and Svendsen.
 
 **Build.**
-- The test world: a building with thin walls, windows and a long sightline outdoors, built by code as the first content under the Section 6 rule.
+- The standalone rendering test world: a building with thin walls, windows and a long sightline outdoors, built on the code-authored geometry foundation from Engine Milestone 1.
 - A content preview on top of the headless mode: one command renders a single piece of content alone from a fixed set of angles, so an agent can look at what it built before the owner does.
 - A forward surface pass with a depth prepass, one directional light and a few shadowed local lights.
 - An HDR target, exposure, tonemapping, bloom and dithering against banding.
@@ -147,7 +147,7 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 
 **Predict.** Where does banding appear first? How far can shadow cascades reach before the resolution shows?
 
-**Owner decides.** Tonemapper; forward or deferred (recommended: forward, since lights are few and translucency matters); how content code describes shape (recommended: meshes built directly from parametric parts for architecture, because meshing a signed field rounds off hard edges and thin walls, with signed fields kept for mist); whether content code is Rust or data loaded at run time (recommended: Rust, since a content format is a general-purpose feature the game does not need, at the cost of a rebuild for each content edit).
+**Owner decides.** Tonemapper; forward or deferred (recommended: forward, since lights are few and translucency matters); any remaining content-authoring details not already settled in Engine Milestone 1 (including how rendering test scenes share the Rust/scripting/data content format chosen there).
 
 ### Stage 2: Light in a medium
 
@@ -186,7 +186,25 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 
 **Owner decides.** The wall's visual target (reference images); how one-way transparency works; how the stabilizer zone looks.
 
-### Stage 4: Far mist
+### Stage 4: Living mist and the shroud
+
+**Goal.** Mist that moves and reacts, with the player's shroud living inside it.
+
+**Learn.** Semi-Lagrangian advection, pressure projection, numerical dissipation, vorticity; curl noise; low-resolution simulation with procedural detail; translucent surfaces inside volumes; volumetric emission; which of these methods can run backward. Sources: Stam; Bridson et al.; Crane et al.; Bridson's book.
+
+**Build.**
+- The shroud shell from recorded trajectories, with emission and interior currents, sampling fog at its own depth and lighting the mist.
+- Mist motion from a curl-noise flow, bounded so it does not drift the readable macro mist boundary away from the CPU density field.
+- A local GPU fluid grid that follows the camera, so a moving shroud parts the mist and leaves a wake (bounded as a local visual perturbation around the macro field).
+- Time direction as the first open question in Section 9 decides.
+
+**Exit.** Measured: close-mist and mist-simulation slices (3.5 ms provisional, before Stage 5 Far mist) stay within budget with the shroud present. Judged: the mist breathes, the wake persists believably, and the shroud reads as luminous and belonging in the fog.
+
+**Predict.** How coarse can the grid get before a wake turns to blur? How many pressure iterations are needed before the mist stops looking compressible?
+
+**Owner decides.** How the mist reacts; time direction; the shroud's look.
+
+### Stage 5: Far mist
 
 **Goal.** Landscape-scale mist and the overhead dome, with seamless handover to close mist.
 
@@ -195,7 +213,7 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 **Build.**
 - The overlook segment with a terrain heightfield.
 - Sky and dome, with aerial perspective.
-- A low-resolution vista raymarch with updates spread across frames, and mist shadows cast on the land.
+- A low-resolution vista raymarch with updates spread across frames, slow large-scale evolution, and mist shadows cast on the land.
 - Authoring in which one placed mist mass appears at both scales.
 - The handover between far and close representations.
 
@@ -204,25 +222,6 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 **Predict.** At what distance does the handover become invisible? How many frames can an update spread over before the delay shows in motion?
 
 **Owner decides.** The dome's look; a painted or computed sky; how far vistas reach; authored or procedural mist placement.
-
-### Stage 5: Living mist and the shroud
-
-**Goal.** Mist that moves and reacts, with the player's shroud living inside it.
-
-**Learn.** Semi-Lagrangian advection, pressure projection, numerical dissipation, vorticity; curl noise; low-resolution simulation with procedural detail; translucent surfaces inside volumes; volumetric emission; which of these methods can run backward. Sources: Stam; Bridson et al.; Crane et al.; Bridson's book.
-
-**Build.**
-- The shroud shell from recorded trajectories, with emission and interior currents, sampling fog at its own depth and lighting the mist.
-- Mist motion from a curl-noise flow.
-- A local GPU fluid grid that follows the camera, so a moving shroud parts the mist and leaves a wake.
-- Slow large-scale evolution for far mist.
-- Time direction as the first open question in Section 9 decides.
-
-**Exit.** Measured: all mist stays within budget with the shroud present. Judged: the mist breathes, the wake persists believably, and the shroud reads as luminous and belonging in the fog.
-
-**Predict.** How coarse can the grid get before a wake turns to blur? How many pressure iterations are needed before the mist stops looking compressible?
-
-**Owner decides.** How the mist reacts; time direction; the shroud's look.
 
 ### Stage 6: The mist side
 
@@ -244,7 +243,7 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 
 ### Stage 7: Perception and time
 
-**Goal.** The visual effects of the body and of time, shaped by the owner's time experiments in Godot.
+**Goal.** The visual effects of the body and of time, shaped by the owner's time experiments in `occ` (and earlier Godot prototypes).
 
 **Learn.** Depth of field and blur; effects built on frame history; how to show a process running backward legibly.
 
@@ -261,23 +260,18 @@ Part A runs first. Stages 4 and 5 both build on Stage 3 but not on each other, s
 
 ## 8. Handed to the engine roadmap
 
-The engine roadmap replaces the earlier idea of a parallelism stage here. It is large work that includes learning more Rust. It inherits:
+Engine systems live in `docs/roadmap/engine.md`, split between **Engine Milestone 1** (immediately after Stage 0, enabling greybox prototyping in `occ` across a stable game-facing interface) and **later engine milestones** (deferred until `occ` or profiling calls for them):
 
-- The full frame loop: fixed simulation tick, variable-rate rendering, interpolation.
-- The job system.
-- Copying render data off the simulation thread to fill the per-frame description.
-- The world model, including whether to use an ECS.
-- The CPU-owned time-rate field for gameplay, per-object time rates, and state history for reversal.
-- Porting the tail, spine, shroud and player to Rust, using recorded trajectories from the game's harness to check equivalence.
-- Collision, audio, note text, and the level pipeline: levels authored as code under the Section 6 rule, collision shapes derived from the same descriptions as the meshes, and an in-game inspector for tuning.
-- Moving Occluscence in. The first scene to aim for is the design document's prototype: one room, one mist boundary, one stabilizer.
+- **Engine Milestone 1 (rough draft, finalized after Stage 0):** fixed simulation tick with variable-rate rendering and interpolation, code-authored geometry paired with basic collision, greybox readable shading / translucent placeholders / debug draw, and the stable engine/game interface (including evaluating a Rust plus scripting language split).
+- **Later engine milestones (deferred):** job system and multithreaded simulation/render extraction, world model / ECS evaluation, audio, shipping game UI, and any shared deterministic replay or time-field infrastructure that proves general across `occ` and `Equivarx`.
+- **In the external `occ` repository:** Occluscence gameplay, porting the tail/spine/shroud/player, game-specific CPU time-rate and history logic, and level prototypes built on top of Equivarx's stable interface.
 
 ## 9. Open questions
 
-1. **Does mist seen from outside visibly run backward?** The design says processes inside run backward. If that includes the mist's own motion, a forward fluid solver cannot simply be reversed, because its numerical dissipation cannot be undone. That favors analytic flow, which can run in either direction, or playing a recorded simulation backward. It also raises a question about reactions: does mist part before the player arrives? Decide before Stage 5, using the Godot time experiments.
+1. **Does mist seen from outside visibly run backward?** The design says processes inside run backward. If that includes the mist's own motion, a forward fluid solver cannot simply be reversed, because its numerical dissipation cannot be undone. That favors analytic flow, which can run in either direction, or playing a recorded simulation backward. It also raises a question about reactions: does mist part before the player arrives? Decide before Stage 4, using the time experiments in `occ` (or earlier Godot prototypes).
 2. **What exactly is visible from outside a wall?** The boundary layer is what the design says is visible, and the first scene describes a "half-opaque boundary". Whether anything shows through it, and when, shapes the one-way transparency model. Decide in Stage 3.
 3. **What is the mist side's visual target?** It has no design yet beyond the requirements in Section 4. Decide before Stage 6.
-4. **Do the time experiments change what the renderer needs?** Revise Stages 5 to 7 as findings arrive.
+4. **Do the time experiments change what the renderer needs?** Revise Stages 4, 6 and 7 as findings arrive.
 
 ## 10. Sources
 
