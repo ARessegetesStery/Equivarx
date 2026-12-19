@@ -43,7 +43,7 @@ Settled with the owner on 2026-12-16:
 - Rust-only vs. Rust base plus scripting language for game logic (and which scripting runtime or binding boundary to adopt if split, keeping authoritative rewindable state as plain Rust-side data).
 - Concrete shape of the stable engine/game interface (including UI overlay wrapping and instance identity for future TAA) and additive evolution rules.
 - How code-authored content describes shape and where it lives (Rust, scripts, or runtime data).
-- Concrete acceptance criteria and exit checks for Milestone 1.
+- Concrete acceptance criteria and exit checks for Milestone 1 (including whether to introduce `proptest` as a `dev-dependency` for property-based testing of `fixed_update` input latching, rewind/replay determinism, and code-authored geometry/collision invariants).
 
 ## 4. Later engine milestones (deferred beyond Milestone 1)
 
