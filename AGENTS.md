@@ -4,12 +4,12 @@ This file is the shared project-wide guidance for all coding-agent sessions work
 
 ## Repository layout
 
-Equivarx is a Rust game engine: a Cargo workspace whose root package `equivarx` re-exports `eqx_prelude::prelude::*` (the curated everyday types from `eqx_core` and `eqx_window`) along with the `prelude`, `core`, and `window` modules. Rendering goes through wgpu and windowing through winit. Equivarx is heavily developed by agents, so treat it as your own repository and maintain it properly.
+Equivarx is a Rust game engine: a Cargo workspace whose root package `equivarx` re-exports `eqx_prelude::prelude::*` (the curated everyday types from `eqx_core`, `eqx_utils`, and `eqx_window`) along with the `prelude`, `core`, `utils`, and `window` modules. Rendering goes through wgpu and windowing through winit. Equivarx is heavily developed by agents, so treat it as your own repository and maintain it properly.
 
 - `AGENTS.md` -- this file, the shared project instructions for all harnesses.
 - `CLAUDE.md` -- Claude Code-specific instructions; imports `AGENTS.md` and `docs/memory/MEMORY.md`.
 - `GEMINI.md` -- Antigravity / Gemini-specific instructions, loaded alongside `AGENTS.md`.
-- `crates/` -- the workspace's library crates: `eqx_core` (core runtime substrate: `App`, `AppContext`, `Module`, `Runner`, resources, events, frame clock, `AppExit`, `IoRuntime`), `eqx_window` (window, GPU and render loop), `eqx_utils` (shared utilities), `eqx_render` (reserved for deeper rendering algorithms) and `eqx_prelude` (re-exports). `docs/architecture.md` describes their responsibilities, dependencies and runtime flow.
+- `crates/` -- the workspace's library crates: `eqx_core` (core runtime substrate: `App`, `AppContext`, `Module`, `Runner`, resources, events, frame clock, `AppExit`, `IoRuntime`), `eqx_window` (window, native window/cursor-capture events, `winit` event bridge, GPU and render loop), `eqx_utils` (`winit`-free native input events, persistent `KeyboardState`/`MouseState`, and legacy shader/asset path macros), `eqx_render` (reserved for deeper rendering algorithms) and `eqx_prelude` (re-exports). `docs/architecture.md` describes their responsibilities, dependencies and runtime flow.
 - `src/lib.rs` -- the root package `equivarx`, which re-exports `eqx_prelude`.
 - `examples/hello_cube/` -- the example binary, which runs `WindowDisplay` through `App`. Its build script copies `assets/` into Cargo's `OUT_DIR`, where `eqx_window` loads them from at run time.
 - `shaders/` -- WGSL shaders, read from disk by path at run time.

@@ -8,4 +8,3 @@ workspace = true
 
 [dependencies]
 eqx_core = { path = "../eqx_core", version = "0.1.0" }
-winit = "0.30"

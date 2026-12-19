@@ -13,8 +13,9 @@ flowchart TD
     hello_cube["hello_cube<br/>example binary"] --> equivarx["equivarx<br/>root package"]
     equivarx --> eqx_prelude["eqx_prelude<br/>re-exports"]
     eqx_prelude --> eqx_window["eqx_window<br/>window, GPU, render loop"]
+    eqx_prelude --> eqx_utils["eqx_utils<br/>native input, path macros"]
     eqx_prelude --> eqx_core["eqx_core<br/>core runtime substrate"]
-    eqx_window --> eqx_utils["eqx_utils<br/>shared utilities"]
+    eqx_window --> eqx_utils
     eqx_window --> eqx_core
     eqx_utils --> eqx_core
     eqx_render["eqx_render<br/>reserved, no code"]
@@ -24,10 +25,10 @@ flowchart TD
 |---|---|
 | `hello_cube` | Example binary that runs the engine through `App` |
 | `equivarx` | Root package: the engine's public API, re-exported from `eqx_prelude` |
-| `eqx_prelude` | Gathers each crate's curated prelude and re-exports engine crates as named modules (`core`, `window`) |
+| `eqx_prelude` | Gathers each crate's curated prelude and re-exports engine crates as named modules (`core`, `utils`, `window`) |
 | `eqx_core` | Core runtime substrate: `App`, `AppContext`, `Module` lifecycle, pluggable `Runner` (default headless), access-controlled singleton resources, exact-once broadcast events, `FrameTime`, `AppExit`, and `IoRuntime` |
-| `eqx_window` | Window, GPU device and surface, the render loop, and basic rendering (camera, meshes, textures, asset loading) |
-| `eqx_utils` | Utilities shared by engine crates: keyboard state, shader and asset path lookup |
+| `eqx_window` | Window, `winit`-free window/cursor-capture events and private `winit` translation bridge, GPU device and surface, the render loop, and basic rendering (camera, meshes, textures, asset loading) |
+| `eqx_utils` | `winit`-free shared utilities: engine-native keyboard/mouse events, persistent `KeyboardState` and `MouseState` resources, and shader/asset path macros |
 | `eqx_render` | Reserved for deeper rendering algorithms such as mist; holds no code yet |
 
 wgpu provides the GPU API, winit the window and its events, and glam the math.

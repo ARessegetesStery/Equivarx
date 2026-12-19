@@ -8,4 +8,5 @@ workspace = true
 
 [dependencies]
 eqx_core = { path = "../eqx_core", version = "0.1.0" }
+eqx_utils = { path = "../eqx_utils", version = "0.1.0" }
 eqx_window = { path = "../eqx_window", version = "0.1.0" }

@@ -6,11 +6,9 @@ use crate::primitives::{
 use crate::primitives::{Model, ModelRender};
 use crate::resource::{file_name_to_path, load_model, load_texture};
 use crate::texture::Texture;
+use crate::winit_event_bridge;
 use eqx_core::prelude::{AppContext, AppExit, IoRuntime, Module};
-use eqx_utils::{
-    input::{Input, KeyState},
-    shader_src_from,
-};
+use eqx_utils::{input::KeyboardState, shader_src_from};
 
 use crate::texture;
 use glam::{Quat, Vec3};
@@ -52,7 +50,7 @@ struct State {
     camera: Camera,
     camera_uniform: CameraUniform,
     camera_controller: CameraController,
-    input: Input,
+    keyboard: KeyboardState,
     // instances
     instances: Vec<Instance>,
     instance_buffer: wgpu::Buffer,
@@ -339,7 +337,7 @@ impl State {
             camera,
             camera_uniform,
             camera_controller,
-            input: Default::default(),
+            keyboard: KeyboardState::new(),
             instances,
             instance_buffer,
             model: obj_model,
@@ -367,27 +365,22 @@ impl State {
     }
 
     fn process_input(&mut self, event: &WindowEvent) {
-        if let WindowEvent::KeyboardInput {
-            event:
-                KeyEvent {
-                    state,
-                    physical_key: PhysicalKey::Code(code),
-                    ..
-                },
-            ..
-        } = event
-        {
-            let state = match state {
-                ElementState::Pressed => KeyState::Pressed,
-                ElementState::Released => KeyState::Released,
-            };
-            self.input.record(*code, state);
+        match event {
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(native) = winit_event_bridge::translate_key_event(event) {
+                    self.keyboard.handle_event(native);
+                }
+            }
+            WindowEvent::Focused(false) => {
+                self.keyboard.clear();
+            }
+            _ => {}
         }
     }
 
     fn update(&mut self) {
         self.camera_controller
-            .update_camera(&mut self.camera, &self.input);
+            .update_camera(&mut self.camera, &self.keyboard);
         self.camera_uniform.update_view_proj(&self.camera);
         self.queue.write_buffer(
             &self.camera_buffer,
@@ -528,6 +521,7 @@ impl ApplicationHandler for DisplayHandler<'_> {
                     log::error!("Render error: {err}");
                     event_loop.exit();
                 }
+                state.keyboard.clear_transitions();
             }
             _ => {}
         }

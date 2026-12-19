@@ -1,7 +1,6 @@
 use bytemuck::{Pod, Zeroable};
-use eqx_utils::input::{Input, KeyState};
+use eqx_utils::input::{KeyCode, KeyboardState};
 use glam::{Mat4, Vec3};
-use winit::keyboard::KeyCode;
 
 pub struct Camera {
     pub pos: Vec3,
@@ -58,22 +57,22 @@ impl CameraController {
         Self { speed }
     }
 
-    pub fn update_camera(&self, camera: &mut Camera, input: &Input) {
+    pub fn update_camera(&self, camera: &mut Camera, keyboard: &KeyboardState) {
         let forward = camera.target - camera.pos;
         let forward_norm = forward.normalize();
         let forward_mag = forward.length();
 
-        let forward_pressed = input.lookup(&KeyCode::KeyW) == KeyState::Pressed
-            || input.lookup(&KeyCode::ArrowUp) == KeyState::Pressed;
+        let forward_pressed =
+            keyboard.is_pressed(KeyCode::KeyW) || keyboard.is_pressed(KeyCode::ArrowUp);
 
-        let backward_pressed = input.lookup(&KeyCode::KeyS) == KeyState::Pressed
-            || input.lookup(&KeyCode::ArrowDown) == KeyState::Pressed;
+        let backward_pressed =
+            keyboard.is_pressed(KeyCode::KeyS) || keyboard.is_pressed(KeyCode::ArrowDown);
 
-        let right_pressed = input.lookup(&KeyCode::KeyD) == KeyState::Pressed
-            || input.lookup(&KeyCode::ArrowRight) == KeyState::Pressed;
+        let right_pressed =
+            keyboard.is_pressed(KeyCode::KeyD) || keyboard.is_pressed(KeyCode::ArrowRight);
 
-        let left_pressed = input.lookup(&KeyCode::KeyA) == KeyState::Pressed
-            || input.lookup(&KeyCode::ArrowLeft) == KeyState::Pressed;
+        let left_pressed =
+            keyboard.is_pressed(KeyCode::KeyA) || keyboard.is_pressed(KeyCode::ArrowLeft);
 
         // Prevents glitching when the camera gets too close to the
         // center of the scene.
@@ -99,5 +98,39 @@ impl CameraController {
         if left_pressed {
             camera.pos = camera.target - (forward - right * self.speed).normalize() * forward_mag;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eqx_utils::input::{ButtonState, KeyboardInput};
+
+    use super::*;
+
+    #[test]
+    fn camera_controller_moves_continuously_while_key_is_held_across_frames() {
+        let mut camera = Camera {
+            pos: Vec3::new(0.0, 0.0, 5.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            aspect: 16.0 / 9.0,
+            fov: 45.0,
+            near_clip: 0.1,
+            far_clip: 100.0,
+        };
+        let controller = CameraController::new(0.2);
+        let mut keyboard = KeyboardState::new();
+
+        keyboard.handle_event(KeyboardInput::new(
+            KeyCode::KeyW,
+            ButtonState::Pressed,
+            false,
+        ));
+        controller.update_camera(&mut camera, &keyboard);
+        assert!((camera.pos.z - 4.8).abs() < 1e-5);
+
+        keyboard.clear_transitions();
+        controller.update_camera(&mut camera, &keyboard);
+        assert!((camera.pos.z - 4.6).abs() < 1e-5);
     }
 }
