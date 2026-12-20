@@ -2,7 +2,7 @@
 
 How Equivarx is put together now: crate responsibilities, dependency direction, ownership, the frame and data flow, and the rules that span crates. This file records only what a design decision changes. Detail that a routine change could make false belongs in the code's own docs, such as the `//!` comment at the top of a crate's `lib.rs`.
 
-This file is the single source of the Claude artifact [Equivarx Architecture](https://claude.ai/artifact/QKnctCjbi8ZRx6FXc9hbfh), which renders it. Revise it in the same change as any design decision that alters what it describes, and check it at each roadmap stage's Close step; after editing it, republish the artifact. Its git history is the record of how the architecture changed, and plans live in `docs/roadmap/`.
+Revise this file in the same change as any design decision that alters what it describes, and check it at each roadmap stage's Close step. Its git history is the record of how the architecture changed, and plans live in `docs/roadmap/`.
 
 ## Crates
 

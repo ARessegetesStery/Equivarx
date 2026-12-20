@@ -32,4 +32,4 @@ Living outline and bookkeeping checklist for Stage 0 of the rendering roadmap (`
 ## Phase E: Stage 0 Compare and Close
 
 - [ ] **E1. Verify and compare** -- Verify measured exit criteria (one-command headless capture and Pass 1/Pass 2 JSON timings, reproducible static-scene output within tolerance, live shader hot reload), compare headless Pass 1/Pass 2 timings and a windowed Pass 3 inspector timing against B2 predictions, and inspect a captured frame in a GPU debugger.
-- [ ] **E2. Close Stage 0** -- Update `docs/roadmap/rendering.md`, `docs/architecture.md` (and flag its artifact for republishing), and `docs/memory/` with what landed.
+- [ ] **E2. Close Stage 0** -- Update `docs/roadmap/rendering.md`, `docs/architecture.md`, and `docs/memory/` with what landed.
