@@ -107,22 +107,31 @@ pub(crate) fn translate_button_state(state: ElementState) -> ButtonState {
     }
 }
 
-pub(crate) fn translate_key_event(event: &KeyEvent) -> Option<KeyboardInput> {
-    let PhysicalKey::Code(code) = event.physical_key else {
+fn translate_key_fields(
+    physical_key: PhysicalKey,
+    state: ElementState,
+    repeat: bool,
+    is_synthetic: bool,
+) -> Option<KeyboardInput> {
+    let PhysicalKey::Code(code) = physical_key else {
         return None;
     };
     let key = translate_key_code(code)?;
+    // Treat synthetic focus-gain presses like repeats so already-held keys
+    // populate KeyboardState::is_pressed without firing spurious just_pressed
+    // edge triggers; synthetic releases remain non-repeat releases.
+    let effective_repeat = repeat || (is_synthetic && state == ElementState::Pressed);
     Some(KeyboardInput::new(
         key,
-        translate_button_state(event.state),
-        event.repeat,
+        translate_button_state(state),
+        effective_repeat,
     ))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
+pub(crate) fn translate_key_event(event: &KeyEvent, is_synthetic: bool) -> Option<KeyboardInput> {
+    translate_key_fields(event.physical_key, event.state, event.repeat, is_synthetic)
+}
+
 pub(crate) fn translate_mouse_button(button: WinitMouseButton) -> MouseButton {
     match button {
         WinitMouseButton::Left => MouseButton::Left,
@@ -134,26 +143,14 @@ pub(crate) fn translate_mouse_button(button: WinitMouseButton) -> MouseButton {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
 pub(crate) fn translate_cursor_moved(position: PhysicalPosition<f64>) -> CursorMoved {
     CursorMoved::new(position.x, position.y)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
 pub(crate) fn translate_mouse_motion(delta: (f64, f64)) -> MouseMotion {
     MouseMotion::new(delta.0, delta.1)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
 pub(crate) fn translate_scroll_delta(delta: MouseScrollDelta) -> MouseWheel {
     match delta {
         MouseScrollDelta::LineDelta(x, y) => {
@@ -163,34 +160,18 @@ pub(crate) fn translate_scroll_delta(delta: MouseScrollDelta) -> MouseWheel {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
 pub(crate) fn translate_window_resized(size: PhysicalSize<u32>) -> WindowResized {
     WindowResized::new(size.width, size.height)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
 pub(crate) fn translate_window_focused(focused: bool) -> WindowFocused {
     WindowFocused::new(focused)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
 pub(crate) fn translate_window_scale_factor(scale_factor: f64) -> WindowScaleFactorChanged {
     WindowScaleFactorChanged::new(scale_factor)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into WindowRunner in Stage 0 A4")
-)]
 pub(crate) fn translate_cursor_grab_mode(mode: CursorGrabMode) -> WinitCursorGrabMode {
     match mode {
         CursorGrabMode::None => WinitCursorGrabMode::None,
@@ -379,6 +360,49 @@ mod tests {
         assert_eq!(
             translate_cursor_grab_mode(CursorGrabMode::Locked),
             WinitCursorGrabMode::Locked
+        );
+    }
+
+    #[test]
+    fn synthetic_press_maps_to_repeat_while_synthetic_release_stays_non_repeat() {
+        assert_eq!(
+            translate_key_fields(
+                PhysicalKey::Code(WinitKeyCode::KeyW),
+                ElementState::Pressed,
+                false,
+                false,
+            ),
+            Some(KeyboardInput::new(
+                KeyCode::KeyW,
+                ButtonState::Pressed,
+                false
+            ))
+        );
+        assert_eq!(
+            translate_key_fields(
+                PhysicalKey::Code(WinitKeyCode::KeyW),
+                ElementState::Pressed,
+                false,
+                true,
+            ),
+            Some(KeyboardInput::new(
+                KeyCode::KeyW,
+                ButtonState::Pressed,
+                true
+            ))
+        );
+        assert_eq!(
+            translate_key_fields(
+                PhysicalKey::Code(WinitKeyCode::KeyW),
+                ElementState::Released,
+                false,
+                true,
+            ),
+            Some(KeyboardInput::new(
+                KeyCode::KeyW,
+                ButtonState::Released,
+                false,
+            ))
         );
     }
 }

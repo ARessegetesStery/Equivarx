@@ -25,9 +25,9 @@ flowchart TD
 |---|---|
 | `hello_cube` | Example binary that runs the engine through `App` |
 | `equivarx` | Root package: the engine's public API, re-exported from `eqx_prelude` |
-| `eqx_prelude` | Gathers each crate's curated prelude and re-exports engine crates as named modules (`core`, `utils`, `window`) |
+| `eqx_prelude` | Assembles the curated `wgpu`/`winit`-free public facade (`core`, `utils`, `window`, `prelude`) and top-level `AppInitConfig` startup builder |
 | `eqx_core` | Core runtime substrate: `App`, `AppContext`, `Module` lifecycle, pluggable `Runner` (default headless), access-controlled singleton resources, exact-once broadcast events, `FrameTime`, `AppExit`, and `IoRuntime` |
-| `eqx_window` | Window, `winit`-free window/cursor-capture events and private `winit` translation bridge, GPU device and surface, the render loop, and basic rendering (camera, meshes, textures, asset loading) |
+| `eqx_window` | Windowed host (`WindowRunner`, `WindowConfig`, `PrimaryWindow`), `winit`-free window/cursor-capture events and private `winit` translation bridge, non-blocking `WindowDisplay`, GPU device and surface, and basic rendering (camera, meshes, textures, asset loading) |
 | `eqx_utils` | `winit`-free shared utilities: engine-native keyboard/mouse events, persistent `KeyboardState` and `MouseState` resources, and shader/asset path macros |
 | `eqx_render` | Reserved for deeper rendering algorithms such as mist; holds no code yet |
 
@@ -35,24 +35,25 @@ wgpu provides the GPU API, winit the window and its events, and glam the math.
 
 ## Ownership
 
-`App` owns the registered `Module`s, `AppContext`, the frame clock, and a pluggable `Runner` (defaulting to `HeadlessRunner`) as sibling fields, passing `&mut AppContext` into module hooks without interior mutability or direct module-to-module access. `AppContext` owns the core async I/O runtime (`IoRuntime`, backed by Tokio), `FrameTime`, private access-controlled singleton resources, and a private double-buffered broadcast event bus. `WindowDisplay` is currently the only rendering module: in `Module::init` it runs winit's blocking event loop with an internal `ApplicationHandler` that creates a shared (`Arc`) window on resume and a single `State` struct owning the window handle, the GPU device and `'static` surface, the render pipeline, the scene, the camera and the keyboard state, emitting `AppExit::Success` when the window closes. No other crate holds GPU objects.
+`App` owns the registered `Module`s, `AppContext`, the frame clock, and a pluggable `Runner` (defaulting to `HeadlessRunner`, or `WindowRunner` when built via `AppInitConfig::windowed`) as sibling fields, passing `&mut AppContext` into module hooks without interior mutability or direct module-to-module access. `AppContext` owns the core async I/O runtime (`IoRuntime`, backed by Tokio), `FrameTime`, private access-controlled singleton resources, and a private double-buffered broadcast event bus. In windowed mode, `WindowRunner` owns `winit`'s `EventLoop`, creates the primary `Arc<Window>` on resume, inserts `Runner`-owned `ReadOnly` `PrimaryWindow`, `KeyboardState`, `MouseState`, and `CursorCaptureState` resources, and removes `PrimaryWindow` before returning so the OS window is destroyed before `App::run` finishes. `WindowDisplay` is a normal non-blocking `Module` owning a `State` struct (GPU device, `'static` surface, render pipeline, scene, and camera) created in `init`, rendered per `update`, and dropped in `shutdown`. No other crate holds GPU objects.
 
 ## Frame and data flow
 
 ```mermaid
 flowchart TD
-    run["App::run starts WindowDisplay"] --> events["winit event loop<br/>returns when the window closes"]
-    events -->|key event| input["keyboard state"]
-    events -->|redraw| update["update<br/>camera from keyboard state"]
-    input -.-> update
-    update --> render["render<br/>one forward pass, then present"]
+    run["AppInitConfig::build -> App::run"] --> runner["WindowRunner (winit event loop)"]
+    runner -->|OS events via bridge| signals["Native events + KeyboardState / MouseState"]
+    runner -->|RedrawRequested| tick["App::tick (modules in order)"]
+    signals -.-> tick
+    tick --> display["WindowDisplay::update (camera + forward pass + present)"]
+    tick --> post["Runner post-tick (CursorCaptureRequest + clear_transitions)"]
 ```
 
-`App::run` runs each module's `setup` in registration order, hands off to the active `Runner` (default `HeadlessRunner`), which calls `init_modules` and ticks `update` until `AppExit`, and then runs `shutdown` in reverse registration order. Until Stage 0 A4 introduces `WindowRunner`, `WindowDisplay` runs winit's event loop inside `init` and emits `AppExit::Success` when the window closes. Key events update the keyboard state. Each redraw moves the camera from that state, uploads the camera matrix, and draws the scene in one forward render pass. Shaders are read from the source tree at run time, and models and textures from Cargo's build output folder (`OUT_DIR`).
+`App::run` runs each module's `setup` in registration order, hands off to the active `Runner`, and runs `shutdown` in reverse registration order after the runner exits. In windowed mode, `WindowRunner` runs `winit`'s event loop, inserts `PrimaryWindow` and input/capture resources on first resume, and calls `init_modules`. Between redraws, `WindowRunner` translates OS window and focused raw-mouse events into native broadcast events and persistent `KeyboardState`/`MouseState` resources. On each redraw, `WindowRunner` drives `App::tick`, applies the latest `CursorCaptureRequest` to the OS window, clears per-frame input transitions, and exits on `AppExit` (or immediately on OS close when `close_on_request` is enabled). During `App::tick`, `WindowDisplay` resizes its swapchain on `WindowResized`, updates the camera from `KeyboardState`, and draws the scene in one forward render pass. Shaders are read from the source tree at run time, and models and textures from Cargo's build output folder (`OUT_DIR`).
 
 ## Rules that span crates
 
-- Users of the engine reach it only through the root package, which re-exports `eqx_prelude`.
+- Users of the engine reach it only through the root package, which re-exports `eqx_prelude`'s curated `wgpu`/`winit`-free submodules (`core`, `utils`, `window`, `prelude`) and `AppInitConfig`; workspace-internal plumbing (such as built-in runners and raw window/GPU handles) stays omitted from `eqx_prelude`.
 - Deep rendering algorithms such as mist go in `eqx_render`; window and device setup stay in `eqx_window`.
 - Default to keeping single-use code with its caller rather than extracting or merging over superficial similarity; propose any upfront shared abstraction to the owner first (`docs/memory/arch/avoid-premature-abstraction.md`).
 
@@ -60,8 +61,7 @@ flowchart TD
 
 What the current design does not support, measured against the rendering roadmap's rules.
 
-- `WindowDisplay::init` still holds winit's blocking event loop until Stage 0 A4 moves windowing into `WindowRunner`, so modules registered alongside `WindowDisplay` do not tick during windowed execution yet.
-- The renderer is not a function of a per-frame description: device, surface, pipeline, scene and camera are one struct, with no headless path and no pass list.
+- The renderer is not a function of a per-frame description: device, surface, pipeline, scene and camera are one struct, with no headless rendering path and no pass list.
 - Shaders and assets are located through paths on the machine that built the code, and the example runs only with `OUT_DIR` set by hand.
 - `eqx_render` holds no code.
 

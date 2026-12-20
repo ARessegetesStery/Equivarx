@@ -1,34 +1,26 @@
 use crate::camera::{Camera, CameraController, CameraUniform};
+use crate::events::WindowResized;
 use crate::primitives::{
-    Instance, InstanceRaw, ModelVertex, Vertex, INSTANCE_DISPLACEMENT, NUM_INSTANCES_PER_ROW,
+    Instance, InstanceRaw, Model, ModelRender, ModelVertex, Vertex, NUM_INSTANCES_PER_ROW,
     TEST_INDICES, TEST_VERTICES,
 };
-use crate::primitives::{Model, ModelRender};
 use crate::resource::{file_name_to_path, load_model, load_texture};
-use crate::texture::Texture;
-use crate::winit_event_bridge;
-use eqx_core::prelude::{AppContext, AppExit, IoRuntime, Module};
+use crate::texture::{self, Texture};
+use crate::window_runner::PrimaryWindow;
+use eqx_core::prelude::{AppContext, AppExit, EventTracker, Module};
 use eqx_utils::{input::KeyboardState, shader_src_from};
 
-use crate::texture;
 use glam::{Quat, Vec3};
+use std::num::NonZeroU8;
 use std::sync::Arc;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::{BindGroupLayoutDescriptor, Trace};
-use winit::{
-    application::ApplicationHandler,
-    event::{ElementState, KeyEvent, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{KeyCode, PhysicalKey},
-    window::{Window as WInitWindow, WindowId},
-};
+use winit::window::Window as WInitWindow;
 
 const VS_MAIN: &str = "vs_main";
 const FS_MAIN: &str = "fs_main";
 
 struct State {
-    // window handle
-    window: Arc<WInitWindow>,
     // rendering pipeline
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -50,7 +42,6 @@ struct State {
     camera: Camera,
     camera_uniform: CameraUniform,
     camera_controller: CameraController,
-    keyboard: KeyboardState,
     // instances
     instances: Vec<Instance>,
     instance_buffer: wgpu::Buffer,
@@ -109,7 +100,7 @@ impl State {
             present_mode: surface_caps.present_modes[0],
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: 1,
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         if config.width > 0 && config.height > 0 {
@@ -165,11 +156,17 @@ impl State {
             ],
         });
 
+        let aspect = if config.width == 0 || config.height == 0 {
+            1.0
+        } else {
+            config.width as f32 / config.height as f32
+        };
+
         let camera = Camera {
             pos: Vec3::new(0.0, 1.0, 2.0),
             target: Vec3::new(0.0, 0.0, 0.0),
             up: Vec3::new(0.0, 1.0, 0.0),
-            aspect: config.width as f32 / config.height as f32,
+            aspect,
             fov: 45.0,
             near_clip: 0.1,
             far_clip: 100.0,
@@ -322,7 +319,6 @@ impl State {
             .unwrap();
 
         Self {
-            window,
             surface,
             device,
             queue,
@@ -337,15 +333,10 @@ impl State {
             camera,
             camera_uniform,
             camera_controller,
-            keyboard: KeyboardState::new(),
             instances,
             instance_buffer,
             model: obj_model,
         }
-    }
-
-    fn window(&self) -> &WInitWindow {
-        &self.window
     }
 
     fn reconfigure_surface(&mut self) {
@@ -354,33 +345,23 @@ impl State {
         }
     }
 
-    fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>) {
-        if size.width > 0 && size.height > 0 {
-            self.config.width = size.width;
-            self.config.height = size.height;
-            self.reconfigure_surface();
-            self.depth_texture =
-                Texture::create_depth_texture(&self.device, &self.config, "DepthTexture");
+    fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            self.config.width = 0;
+            self.config.height = 0;
+            return;
         }
+        self.config.width = width;
+        self.config.height = height;
+        self.camera.aspect = width as f32 / height as f32;
+        self.reconfigure_surface();
+        self.depth_texture =
+            Texture::create_depth_texture(&self.device, &self.config, "DepthTexture");
     }
 
-    fn process_input(&mut self, event: &WindowEvent) {
-        match event {
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let Some(native) = winit_event_bridge::translate_key_event(event) {
-                    self.keyboard.handle_event(native);
-                }
-            }
-            WindowEvent::Focused(false) => {
-                self.keyboard.clear();
-            }
-            _ => {}
-        }
-    }
-
-    fn update(&mut self) {
+    fn update(&mut self, keyboard: &KeyboardState) {
         self.camera_controller
-            .update_camera(&mut self.camera, &self.keyboard);
+            .update_camera(&mut self.camera, keyboard);
         self.camera_uniform.update_view_proj(&self.camera);
         self.queue.write_buffer(
             &self.camera_buffer,
@@ -390,6 +371,9 @@ impl State {
     }
 
     fn render(&mut self) -> Result<(), &'static str> {
+        if self.config.width == 0 || self.config.height == 0 {
+            return Ok(());
+        }
         let (output, suboptimal) = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(output) => (output, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(output) => (output, true),
@@ -466,79 +450,49 @@ impl State {
     }
 }
 
-struct DisplayHandler<'a> {
-    runtime: &'a IoRuntime,
-    state: Option<State>,
-}
-
-impl ApplicationHandler for DisplayHandler<'_> {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.state.is_none() {
-            let window = Arc::new(
-                event_loop
-                    .create_window(WInitWindow::default_attributes())
-                    .unwrap(),
-            );
-            let state = self.runtime.block_on(State::new(window));
-            state.window().request_redraw();
-            self.state = Some(state);
-        }
-    }
-
-    fn window_event(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        window_id: WindowId,
-        event: WindowEvent,
-    ) {
-        let Some(state) = self.state.as_mut() else {
-            return;
-        };
-        if window_id != state.window().id() {
-            return;
-        }
-
-        state.process_input(&event);
-        match event {
-            WindowEvent::CloseRequested
-            | WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        state: ElementState::Pressed,
-                        physical_key: PhysicalKey::Code(KeyCode::Escape),
-                        ..
-                    },
-                ..
-            } => event_loop.exit(),
-            WindowEvent::Resized(physical_size) => {
-                state.resize(physical_size);
-            }
-            WindowEvent::RedrawRequested => {
-                state.window().request_redraw();
-                state.update();
-
-                if let Err(err) = state.render() {
-                    log::error!("Render error: {err}");
-                    event_loop.exit();
-                }
-                state.keyboard.clear_transitions();
-            }
-            _ => {}
-        }
-    }
-}
-
+/// Non-blocking display module that renders the stand-in scene into the
+/// primary window provided by [`crate::WindowRunner`].
 #[derive(Default)]
-pub struct WindowDisplay {}
+pub struct WindowDisplay {
+    state: Option<State>,
+    resize_tracker: EventTracker<WindowResized>,
+}
 
 impl Module for WindowDisplay {
     fn init(&mut self, ctx: &mut AppContext) {
-        let event_loop = EventLoop::new().unwrap();
-        let mut handler = DisplayHandler {
-            runtime: ctx.io(),
-            state: None,
+        let Some(primary) = ctx.resource::<PrimaryWindow>() else {
+            log::error!(
+                "WindowDisplay requires a windowed runner (PrimaryWindow resource missing)"
+            );
+            ctx.send_event(AppExit::Error(NonZeroU8::MIN));
+            return;
         };
-        event_loop.run_app(&mut handler).unwrap();
-        ctx.send_event(AppExit::Success);
+        let window = Arc::clone(primary.winit_window());
+        let state = ctx.io().block_on(State::new(window));
+        self.state = Some(state);
+    }
+
+    fn update(&mut self, ctx: &mut AppContext) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+
+        let resizes = ctx.collect_events(&mut self.resize_tracker);
+        if let Some(&last_resize) = resizes.last() {
+            state.resize(last_resize.width, last_resize.height);
+        }
+
+        if let Some(keyboard) = ctx.resource::<KeyboardState>() {
+            state.update(keyboard);
+        }
+
+        if let Err(err) = state.render() {
+            log::error!("Render error: {err}");
+            ctx.send_event(AppExit::Error(NonZeroU8::MIN));
+        }
+    }
+
+    fn shutdown(&mut self, _ctx: &mut AppContext) {
+        self.state = None;
     }
 }
