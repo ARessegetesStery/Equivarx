@@ -1,4 +1,4 @@
-use crate::events::{Event, EventCursor, Events};
+use crate::events::{Event, EventTracker, Events};
 use crate::resources::{self, Resource, ResourceOwner, ResourcePermission, Resources};
 use crate::runtime::IoRuntime;
 use crate::time::FrameTime;
@@ -94,7 +94,7 @@ impl AppContext {
     }
 
     /// Broadcasts an event of type `E` to all modules reading with an
-    /// [`EventCursor<E>`].
+    /// [`EventTracker<E>`].
     ///
     /// Events sent during `Module::update` remain readable for the rest of the
     /// current tick and all of the next tick (1-2 ticks). Events sent between
@@ -118,21 +118,21 @@ impl AppContext {
         self.events.send(event);
     }
 
-    /// Collects all unread events of type `E` for `cursor` into an owned
-    /// [`Vec`], advancing `cursor` past every returned event.
+    /// Collects all unread events of type `E` for `tracker` into an owned
+    /// [`Vec`], advancing `tracker` past every returned event.
     ///
     /// Returns an empty [`Vec`] without allocating when there are no unread
     /// events. Because the returned [`Vec`] owns its elements, callers can
     /// mutate resources or send follow-up events while iterating over it.
-    pub fn collect_events<E: Event>(&self, cursor: &mut EventCursor<E>) -> Vec<E> {
-        self.events.read(cursor).cloned().collect()
+    pub fn collect_events<E: Event>(&self, tracker: &mut EventTracker<E>) -> Vec<E> {
+        self.events.read(tracker).cloned().collect()
     }
 
     pub(crate) fn read_events<'a, E: Event>(
         &'a self,
-        cursor: &'a mut EventCursor<E>,
+        tracker: &'a mut EventTracker<E>,
     ) -> impl Iterator<Item = &'a E> {
-        self.events.read(cursor)
+        self.events.read(tracker)
     }
 
     pub(crate) fn set_owner(&mut self, owner: ResourceOwner) {

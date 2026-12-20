@@ -5,7 +5,7 @@
 //! ([`context::AppContext`]), access-controlled typed singleton resources
 //! ([`resources::Resource`], [`resources::ResourcePermission`],
 //! [`resources::Error`]), exact-once double-buffered broadcast events
-//! ([`events::Event`], [`events::EventCursor`]), frame timing
+//! ([`events::Event`], [`events::EventTracker`]), frame timing
 //! ([`time::FrameClock`], [`time::FrameTime`]), uniform exit signaling
 //! ([`exit::AppExit`]), pluggable main-loop runners ([`runner::Runner`],
 //! [`runner::HeadlessRunner`]), and the core async I/O runtime
@@ -25,7 +25,7 @@ pub mod time;
 pub mod prelude {
     pub use crate::app::App;
     pub use crate::context::AppContext;
-    pub use crate::events::{Event, EventCursor};
+    pub use crate::events::{Event, EventTracker};
     pub use crate::exit::AppExit;
     pub use crate::module::Module;
     pub use crate::resources::{Resource, ResourcePermission};

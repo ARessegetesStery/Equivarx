@@ -1,5 +1,5 @@
 use crate::context::AppContext;
-use crate::events::EventCursor;
+use crate::events::EventTracker;
 use crate::exit::AppExit;
 use crate::module::{Module, ModuleId};
 use crate::resources::{Resource, ResourceOwner, ResourcePermission};
@@ -31,7 +31,7 @@ pub struct App {
     context: AppContext,
     clock: ClockDriver,
     runner: Option<Box<dyn Runner>>,
-    exit_cursor: EventCursor<AppExit>,
+    exit_tracker: EventTracker<AppExit>,
     exit: Option<AppExit>,
     phase: LifecyclePhase,
 }
@@ -52,7 +52,7 @@ impl App {
             context: AppContext::new(runtime),
             clock: ClockDriver::new(FrameClock::WallClock),
             runner: None,
-            exit_cursor: EventCursor::new(),
+            exit_tracker: EventTracker::new(),
             exit: None,
             phase: LifecyclePhase::Unstarted,
         }
@@ -292,7 +292,7 @@ impl App {
                 .with_owner(ResourceOwner::Module(entry.id), |ctx| {
                     entry.module.setup(ctx);
                 });
-            poll_exit_into(&self.context, &mut self.exit_cursor, &mut self.exit);
+            poll_exit_into(&self.context, &mut self.exit_tracker, &mut self.exit);
             if self.exit.is_some() {
                 break;
             }
@@ -312,24 +312,20 @@ impl App {
     }
 
     fn poll_exit(&mut self) {
-        poll_exit_into(&self.context, &mut self.exit_cursor, &mut self.exit);
+        poll_exit_into(&self.context, &mut self.exit_tracker, &mut self.exit);
     }
 }
 
 fn merge_exit(slot: &mut Option<AppExit>, incoming: AppExit) {
-    match (*slot, incoming) {
-        (None, ev) => *slot = Some(ev),
-        (Some(AppExit::Success), ev @ AppExit::Error(_)) => *slot = Some(ev),
-        (Some(AppExit::Success), AppExit::Success) | (Some(AppExit::Error(_)), _) => {}
-    }
+    *slot = Some(slot.map_or(incoming, |current| current.merge(incoming)));
 }
 
 fn poll_exit_into(
     context: &AppContext,
-    exit_cursor: &mut EventCursor<AppExit>,
+    exit_tracker: &mut EventTracker<AppExit>,
     exit: &mut Option<AppExit>,
 ) {
-    for &event in context.read_events(exit_cursor) {
+    for &event in context.read_events(exit_tracker) {
         merge_exit(exit, event);
     }
 }

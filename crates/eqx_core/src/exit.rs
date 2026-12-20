@@ -17,4 +17,34 @@ pub enum AppExit {
     Error(NonZeroU8),
 }
 
+impl AppExit {
+    /// Combines two exit signals using the engine's precedence rule: any
+    /// [`Self::Error`] overrides [`Self::Success`], and when both are errors,
+    /// `self` (the earlier error code) is preserved.
+    pub fn merge(self, incoming: Self) -> Self {
+        match (self, incoming) {
+            (Self::Error(code), _) => Self::Error(code),
+            (Self::Success, other) => other,
+        }
+    }
+}
+
 impl Event for AppExit {}
+
+#[cfg(test)]
+mod tests {
+    use super::AppExit;
+    use std::num::NonZeroU8;
+
+    #[test]
+    fn merge_error_overrides_success_and_preserves_first_error() {
+        let err_a = AppExit::Error(NonZeroU8::new(1).unwrap());
+        let err_b = AppExit::Error(NonZeroU8::new(7).unwrap());
+
+        assert_eq!(AppExit::Success.merge(AppExit::Success), AppExit::Success);
+        assert_eq!(AppExit::Success.merge(err_a), err_a);
+        assert_eq!(err_a.merge(AppExit::Success), err_a);
+        assert_eq!(err_a.merge(err_b), err_a);
+        assert_eq!(err_b.merge(err_a), err_b);
+    }
+}

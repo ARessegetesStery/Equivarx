@@ -460,7 +460,7 @@ impl Resource for MouseState {}
 
 #[cfg(test)]
 mod tests {
-    use eqx_core::prelude::{App, EventCursor, ResourcePermission};
+    use eqx_core::prelude::{App, EventTracker, ResourcePermission};
 
     use super::*;
 
@@ -756,17 +756,17 @@ mod tests {
         ctx.send_event(mot_ev);
         ctx.send_event(whl_ev);
 
-        let mut key_cur = EventCursor::<KeyboardInput>::new();
-        let mut btn_cur = EventCursor::<MouseButtonInput>::new();
-        let mut cur_cur = EventCursor::<CursorMoved>::new();
-        let mut mot_cur = EventCursor::<MouseMotion>::new();
-        let mut whl_cur = EventCursor::<MouseWheel>::new();
+        let mut key_tracker = EventTracker::<KeyboardInput>::new();
+        let mut btn_tracker = EventTracker::<MouseButtonInput>::new();
+        let mut cursor_tracker = EventTracker::<CursorMoved>::new();
+        let mut motion_tracker = EventTracker::<MouseMotion>::new();
+        let mut wheel_tracker = EventTracker::<MouseWheel>::new();
 
-        assert_eq!(ctx.collect_events(&mut key_cur), vec![key_ev]);
-        assert_eq!(ctx.collect_events(&mut btn_cur), vec![btn_ev]);
-        assert_eq!(ctx.collect_events(&mut cur_cur), vec![cur_ev]);
-        assert_eq!(ctx.collect_events(&mut mot_cur), vec![mot_ev]);
-        assert_eq!(ctx.collect_events(&mut whl_cur), vec![whl_ev]);
+        assert_eq!(ctx.collect_events(&mut key_tracker), vec![key_ev]);
+        assert_eq!(ctx.collect_events(&mut btn_tracker), vec![btn_ev]);
+        assert_eq!(ctx.collect_events(&mut cursor_tracker), vec![cur_ev]);
+        assert_eq!(ctx.collect_events(&mut motion_tracker), vec![mot_ev]);
+        assert_eq!(ctx.collect_events(&mut wheel_tracker), vec![whl_ev]);
     }
 
     #[test]

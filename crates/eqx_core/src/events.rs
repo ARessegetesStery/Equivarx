@@ -13,20 +13,20 @@ use std::marker::PhantomData;
 /// [`crate::resources::Resource`].
 pub trait Event: Clone + Send + Sync + 'static {}
 
-/// Per-consumer bookmark tracking the next unread sequence number for events of
+/// Per-consumer tracker recording the next unread sequence number for events of
 /// type `E`.
 ///
-/// Each reading module stores its own `EventCursor<E>` field so multiple
+/// Each reading module stores its own `EventTracker<E>` field so multiple
 /// modules read the same broadcast stream independently and at most once per
 /// event regardless of registration order. Intentionally not `Copy` to avoid
 /// accidental duplicate reads.
-pub struct EventCursor<E: Event> {
+pub struct EventTracker<E: Event> {
     next_seq: u64,
     _marker: PhantomData<fn() -> E>,
 }
 
-impl<E: Event> EventCursor<E> {
-    /// Creates a new cursor positioned at sequence number `0`.
+impl<E: Event> EventTracker<E> {
+    /// Creates a new tracker positioned at sequence number `0`.
     pub fn new() -> Self {
         Self {
             next_seq: 0,
@@ -35,15 +35,15 @@ impl<E: Event> EventCursor<E> {
     }
 }
 
-impl<E: Event> Default for EventCursor<E> {
+impl<E: Event> Default for EventTracker<E> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<E: Event> fmt::Debug for EventCursor<E> {
+impl<E: Event> fmt::Debug for EventTracker<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EventCursor")
+        f.debug_struct("EventTracker")
             .field("event_type", &std::any::type_name::<E>())
             .field("next_seq", &self.next_seq)
             .finish()
@@ -83,10 +83,14 @@ impl<E: Event> EventChannel<E> {
         std::mem::swap(&mut self.previous, &mut self.current);
     }
 
-    fn read<'a>(&'a self, cursor: &'a mut EventCursor<E>) -> EventIter<'a, E> {
-        let prev = unread_slice(&self.previous, cursor.next_seq).iter();
-        let curr = unread_slice(&self.current, cursor.next_seq).iter();
-        EventIter { prev, curr, cursor }
+    fn read<'a>(&'a self, tracker: &'a mut EventTracker<E>) -> EventIter<'a, E> {
+        let prev = unread_slice(&self.previous, tracker.next_seq).iter();
+        let curr = unread_slice(&self.current, tracker.next_seq).iter();
+        EventIter {
+            prev,
+            curr,
+            tracker,
+        }
     }
 }
 
@@ -105,11 +109,11 @@ fn unread_slice<E>(entries: &[EventEntry<E>], next_seq: u64) -> &[EventEntry<E>]
 }
 
 /// Iterator yielding unread events of type `E`, advancing the consumer's
-/// [`EventCursor`] by one sequence number per yielded item.
+/// [`EventTracker`] by one sequence number per yielded item.
 pub(crate) struct EventIter<'a, E: Event> {
     prev: std::slice::Iter<'a, EventEntry<E>>,
     curr: std::slice::Iter<'a, EventEntry<E>>,
-    cursor: &'a mut EventCursor<E>,
+    tracker: &'a mut EventTracker<E>,
 }
 
 impl<'a, E: Event> Iterator for EventIter<'a, E> {
@@ -117,7 +121,7 @@ impl<'a, E: Event> Iterator for EventIter<'a, E> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let entry = self.prev.next().or_else(|| self.curr.next())?;
-        self.cursor.next_seq = entry.seq + 1;
+        self.tracker.next_seq = entry.seq + 1;
         Some(&entry.event)
     }
 
@@ -173,17 +177,20 @@ impl Events {
             .send(event);
     }
 
-    pub(crate) fn read<'a, E: Event>(&'a self, cursor: &'a mut EventCursor<E>) -> EventIter<'a, E> {
+    pub(crate) fn read<'a, E: Event>(
+        &'a self,
+        tracker: &'a mut EventTracker<E>,
+    ) -> EventIter<'a, E> {
         match self.channels.get(&TypeId::of::<E>()) {
             Some(channel) => channel
                 .as_any()
                 .downcast_ref::<EventChannel<E>>()
                 .expect("event channel TypeId invariant violated")
-                .read(cursor),
+                .read(tracker),
             None => EventIter {
                 prev: [].iter(),
                 curr: [].iter(),
-                cursor,
+                tracker,
             },
         }
     }
@@ -197,7 +204,7 @@ impl Events {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, EventCursor, Events};
+    use super::{Event, EventTracker, Events};
 
     #[derive(Debug, Clone, PartialEq, Eq)]
     struct Ping(u32);
@@ -210,31 +217,31 @@ mod tests {
     fn assert_send_sync<T: Send + Sync>() {}
 
     #[test]
-    fn events_and_cursor_are_send_and_sync() {
+    fn events_and_tracker_are_send_and_sync() {
         assert_send_sync::<Events>();
-        assert_send_sync::<EventCursor<OpaqueEvent>>();
+        assert_send_sync::<EventTracker<OpaqueEvent>>();
     }
 
     #[test]
-    fn cursor_default_and_debug_do_not_require_event_bounds() {
-        let cursor = EventCursor::<OpaqueEvent>::default();
-        let formatted = format!("{cursor:?}");
-        assert!(formatted.contains("EventCursor"));
+    fn tracker_default_and_debug_do_not_require_event_bounds() {
+        let tracker = EventTracker::<OpaqueEvent>::default();
+        let formatted = format!("{tracker:?}");
+        assert!(formatted.contains("EventTracker"));
         assert!(formatted.contains("next_seq: 0"));
     }
 
     #[test]
     fn unsent_event_type_reads_empty() {
         let events = Events::new();
-        let mut cursor = EventCursor::<Ping>::new();
-        assert_eq!(events.read(&mut cursor).count(), 0);
+        let mut tracker = EventTracker::<Ping>::new();
+        assert_eq!(events.read(&mut tracker).count(), 0);
     }
 
     #[test]
-    fn multi_cursor_exact_once_and_two_frame_expiry() {
+    fn multi_tracker_exact_once_and_two_frame_expiry() {
         let mut events = Events::new();
-        let mut reader_a = EventCursor::<Ping>::new();
-        let mut reader_b = EventCursor::<Ping>::new();
+        let mut reader_a = EventTracker::<Ping>::new();
+        let mut reader_b = EventTracker::<Ping>::new();
 
         // Frame 0: send 1, 2; reader_a reads immediately
         events.send(Ping(1));
@@ -257,21 +264,21 @@ mod tests {
         // Two advances with no sends expire all retained events
         events.advance();
         events.advance();
-        let mut fresh_cursor = EventCursor::<Ping>::new();
-        assert_eq!(events.read(&mut fresh_cursor).count(), 0);
+        let mut fresh_tracker = EventTracker::<Ping>::new();
+        assert_eq!(events.read(&mut fresh_tracker).count(), 0);
     }
 
     #[test]
     fn partial_iteration_leaves_unvisited_events_unread() {
         let mut events = Events::new();
-        let mut cursor = EventCursor::<Ping>::new();
+        let mut tracker = EventTracker::<Ping>::new();
 
         events.send(Ping(10));
         events.send(Ping(20));
         events.send(Ping(30));
 
         let mut seen = Vec::new();
-        for ev in events.read(&mut cursor) {
+        for ev in events.read(&mut tracker) {
             seen.push(ev.0);
             if ev.0 == 10 {
                 break;
@@ -279,16 +286,16 @@ mod tests {
         }
         assert_eq!(seen, vec![10]);
 
-        let rest: Vec<u32> = events.read(&mut cursor).map(|e| e.0).collect();
+        let rest: Vec<u32> = events.read(&mut tracker).map(|e| e.0).collect();
         assert_eq!(rest, vec![20, 30]);
-        assert_eq!(events.read(&mut cursor).count(), 0);
+        assert_eq!(events.read(&mut tracker).count(), 0);
     }
 
     #[test]
-    fn lagging_cursor_recovers_after_dropped_frames() {
+    fn lagging_tracker_recovers_after_dropped_frames() {
         let mut events = Events::new();
-        let mut lagging = EventCursor::<Ping>::new();
-        let mut never_read_before_expiry = EventCursor::<Ping>::new();
+        let mut lagging = EventTracker::<Ping>::new();
+        let mut never_read_before_expiry = EventTracker::<Ping>::new();
 
         events.send(Ping(0));
         events.advance();
@@ -305,7 +312,7 @@ mod tests {
         events.advance();
         assert_eq!(events.read(&mut never_read_before_expiry).count(), 0);
 
-        // Future events still arrive cleanly for both cursors
+        // Future events still arrive cleanly for both trackers
         events.send(Ping(3));
         let next_lagging: Vec<u32> = events.read(&mut lagging).map(|e| e.0).collect();
         let next_cold: Vec<u32> = events

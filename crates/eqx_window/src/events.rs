@@ -120,7 +120,7 @@ impl Resource for CursorCaptureState {}
 
 #[cfg(test)]
 mod tests {
-    use eqx_core::prelude::{App, EventCursor, ResourcePermission};
+    use eqx_core::prelude::{App, EventTracker, ResourcePermission};
 
     use super::*;
 
@@ -149,19 +149,19 @@ mod tests {
         ctx.send_event(scale);
         ctx.send_event(capture);
 
-        let mut resize_cur = EventCursor::<WindowResized>::new();
-        let mut close_cur = EventCursor::<WindowCloseRequested>::new();
-        let mut focus_cur = EventCursor::<WindowFocused>::new();
-        let mut scale_cur = EventCursor::<WindowScaleFactorChanged>::new();
-        let mut cap_cur = EventCursor::<CursorCaptureRequest>::new();
+        let mut resize_tracker = EventTracker::<WindowResized>::new();
+        let mut close_tracker = EventTracker::<WindowCloseRequested>::new();
+        let mut focus_tracker = EventTracker::<WindowFocused>::new();
+        let mut scale_tracker = EventTracker::<WindowScaleFactorChanged>::new();
+        let mut capture_tracker = EventTracker::<CursorCaptureRequest>::new();
 
         assert_eq!(
-            ctx.collect_events(&mut resize_cur),
+            ctx.collect_events(&mut resize_tracker),
             vec![resized_zero, resized]
         );
-        assert_eq!(ctx.collect_events(&mut close_cur), vec![close]);
-        assert_eq!(ctx.collect_events(&mut focus_cur), vec![focused]);
-        assert_eq!(ctx.collect_events(&mut scale_cur), vec![scale]);
-        assert_eq!(ctx.collect_events(&mut cap_cur), vec![capture]);
+        assert_eq!(ctx.collect_events(&mut close_tracker), vec![close]);
+        assert_eq!(ctx.collect_events(&mut focus_tracker), vec![focused]);
+        assert_eq!(ctx.collect_events(&mut scale_tracker), vec![scale]);
+        assert_eq!(ctx.collect_events(&mut capture_tracker), vec![capture]);
     }
 }

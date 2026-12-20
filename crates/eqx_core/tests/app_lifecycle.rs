@@ -1,6 +1,6 @@
 use eqx_core::prelude::{
-    App, AppContext, AppExit, Event, EventCursor, FrameClock, Module, Resource, ResourcePermission,
-    Runner,
+    App, AppContext, AppExit, Event, EventTracker, FrameClock, Module, Resource,
+    ResourcePermission, Runner,
 };
 use eqx_core::resources;
 use std::num::NonZeroU8;
@@ -138,7 +138,7 @@ fn default_module_name_returns_concrete_type_through_dyn_module() {
 #[test]
 fn cross_module_exact_once_delivery_and_two_frame_expiry() {
     struct EarlyReader {
-        cursor: EventCursor<TickSignal>,
+        tracker: EventTracker<TickSignal>,
         idle_after_frame: u64,
     }
 
@@ -146,7 +146,7 @@ fn cross_module_exact_once_delivery_and_two_frame_expiry() {
         fn update(&mut self, ctx: &mut AppContext) {
             let frame = ctx.time().frame_count();
             if frame <= self.idle_after_frame {
-                for ev in ctx.collect_events(&mut self.cursor) {
+                for ev in ctx.collect_events(&mut self.tracker) {
                     ctx.resource_mut::<ReceivedValues>()
                         .unwrap()
                         .unwrap()
@@ -178,7 +178,7 @@ fn cross_module_exact_once_delivery_and_two_frame_expiry() {
     let mut app = App::init();
     app.insert_resource(ReceivedValues::default(), ResourcePermission::ReadWrite)
         .add_module(EarlyReader {
-            cursor: EventCursor::default(),
+            tracker: EventTracker::default(),
             idle_after_frame: 3,
         })
         .add_module(LateSender {
@@ -200,10 +200,10 @@ fn cross_module_exact_once_delivery_and_two_frame_expiry() {
     });
     assert_eq!(expiry_app.run(), AppExit::Success);
 
-    let mut fresh_cursor = EventCursor::<TickSignal>::default();
+    let mut fresh_tracker = EventTracker::<TickSignal>::default();
     assert!(expiry_app
         .context()
-        .collect_events(&mut fresh_cursor)
+        .collect_events(&mut fresh_tracker)
         .is_empty());
 }
 
@@ -411,13 +411,13 @@ fn empty_headless_app_exits_immediately_with_zero_ticks() {
 #[test]
 fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
     struct InputConsumer {
-        cursor: EventCursor<HostInput>,
+        tracker: EventTracker<HostInput>,
     }
 
     impl Module for InputConsumer {
         fn update(&mut self, ctx: &mut AppContext) {
             let frame = ctx.time().frame_count();
-            for ev in ctx.collect_events(&mut self.cursor) {
+            for ev in ctx.collect_events(&mut self.tracker) {
                 ctx.resource_mut::<ReceivedValues>()
                     .unwrap()
                     .unwrap()
@@ -452,7 +452,7 @@ fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
     app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
         .insert_resource(ReceivedValues::default(), ResourcePermission::ReadWrite)
         .add_module(InputConsumer {
-            cursor: EventCursor::default(),
+            tracker: EventTracker::default(),
         })
         .with_runner(ScriptedRunner);
 
@@ -461,10 +461,10 @@ fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
         app.context().resource::<ReceivedValues>().unwrap().0,
         vec![(1, 77)]
     );
-    let mut fresh_input_cursor = EventCursor::<HostInput>::default();
+    let mut fresh_input_tracker = EventTracker::<HostInput>::default();
     assert!(app
         .context()
-        .collect_events(&mut fresh_input_cursor)
+        .collect_events(&mut fresh_input_tracker)
         .is_empty());
     assert_eq!(
         app.context().resource::<Trace>().unwrap().0,
