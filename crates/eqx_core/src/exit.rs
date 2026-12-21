@@ -1,5 +1,6 @@
 use crate::events::Event;
 use std::num::NonZeroU8;
+use std::process::{ExitCode, Termination};
 
 /// Uniform exit signal emitted on the event bus to terminate the active
 /// [`crate::runner::Runner`] loop.
@@ -31,10 +32,20 @@ impl AppExit {
 
 impl Event for AppExit {}
 
+impl Termination for AppExit {
+    fn report(self) -> ExitCode {
+        match self {
+            Self::Success => ExitCode::SUCCESS,
+            Self::Error(code) => ExitCode::from(code.get()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::AppExit;
     use std::num::NonZeroU8;
+    use std::process::{ExitCode, Termination};
 
     #[test]
     fn merge_error_overrides_success_and_preserves_first_error() {
@@ -46,5 +57,18 @@ mod tests {
         assert_eq!(err_a.merge(AppExit::Success), err_a);
         assert_eq!(err_a.merge(err_b), err_a);
         assert_eq!(err_b.merge(err_a), err_b);
+    }
+
+    #[test]
+    fn termination_maps_success_and_error_exit_codes() {
+        assert_eq!(
+            format!("{:?}", AppExit::Success.report()),
+            format!("{:?}", ExitCode::SUCCESS)
+        );
+        let code = NonZeroU8::new(7).unwrap();
+        assert_eq!(
+            format!("{:?}", AppExit::Error(code).report()),
+            format!("{:?}", ExitCode::from(7))
+        );
     }
 }

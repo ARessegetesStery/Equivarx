@@ -14,12 +14,12 @@ impl Module for EscapeExit {
     }
 }
 
-fn main() {
+fn main() -> AppExit {
     println!("OUT_DIR = {}", std::env::var("OUT_DIR").unwrap());
 
     AppInitConfig::windowed(WindowConfig::default().with_title("Hello Cube"))
         .build()
         .add_module(EscapeExit)
         .add_module(WindowDisplay::default())
-        .run();
+        .run()
 }
