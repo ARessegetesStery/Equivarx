@@ -99,7 +99,7 @@ impl AppContext {
     /// Events sent during `Module::update` remain readable for the rest of the
     /// current tick and all of the next tick (1-2 ticks). Events sent between
     /// ticks (by a `Runner`, or during `setup`/`init`) are rotated into the
-    /// previous buffer at the start of the next `App::tick` and remain readable
+    /// previous buffer at the start of the next `AppSession::tick` and remain readable
     /// for that immediately following tick.
     ///
     /// Resources cannot be sent as events:

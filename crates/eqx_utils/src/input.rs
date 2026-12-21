@@ -817,10 +817,11 @@ mod tests {
     fn runner_owned_read_only_input_resources_block_module_mutation() {
         use eqx_core::prelude::{AppContext, AppExit, Module, Runner};
         use eqx_core::resources::Error as ResourceError;
+        use eqx_core::runner::AppSession;
 
         struct DrivingRunner;
         impl Runner for DrivingRunner {
-            fn run(self: Box<Self>, app: &mut App) -> AppExit {
+            fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
                 app.context_mut()
                     .insert_resource(KeyboardState::new(), ResourcePermission::ReadOnly)
                     .unwrap();

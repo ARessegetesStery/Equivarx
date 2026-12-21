@@ -37,10 +37,10 @@ pub mod core {
         pub use eqx_core::resources::{Error, Resource, ResourcePermission};
     }
 
-    /// Pluggable main-loop runner trait (built-in runners are selected via
-    /// [`crate::AppInitConfig`]).
+    /// Pluggable main-loop runner trait and scoped run session handle
+    /// (built-in runners are selected via [`crate::AppInitConfig`]).
     pub mod runner {
-        pub use eqx_core::runner::Runner;
+        pub use eqx_core::runner::{AppSession, Runner};
     }
 
     /// Core async I/O runtime and task handle types.

@@ -3,6 +3,7 @@ use eqx_core::prelude::{
     ResourcePermission, Runner,
 };
 use eqx_core::resources;
+use eqx_core::runner::AppSession;
 use std::num::NonZeroU8;
 use std::panic::{self, AssertUnwindSafe};
 use std::time::{Duration, Instant};
@@ -286,7 +287,7 @@ fn exit_in_setup_aborts_immediately_before_remaining_setup_runner_init_and_shutd
 
     struct MustNotRunRunner;
     impl Runner for MustNotRunRunner {
-        fn run(self: Box<Self>, _app: &mut App) -> AppExit {
+        fn run(self: Box<Self>, _app: AppSession<'_>) -> AppExit {
             panic!("runner should not launch when setup emitted AppExit");
         }
     }
@@ -308,7 +309,6 @@ fn exit_in_setup_aborts_immediately_before_remaining_setup_runner_init_and_shutd
         app.context().resource::<Trace>().unwrap().0,
         vec!["First:setup"]
     );
-    assert!(panic::catch_unwind(AssertUnwindSafe(|| app.init_modules())).is_err());
     assert!(panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = app.context_mut();
     }))
@@ -437,13 +437,13 @@ fn custom_runner_injects_pre_tick_events_and_gets_automatic_shutdown() {
 
     struct ScriptedRunner;
     impl Runner for ScriptedRunner {
-        fn run(self: Box<Self>, app: &mut App) -> AppExit {
+        fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
             app.init_modules();
             // Inject before tick 1; should be seen on tick 1 and expired before tick 2.
             app.context_mut().send_event(HostInput(77));
             assert_eq!(app.tick(), None);
             assert_eq!(app.tick(), None);
-            // Return without calling any shutdown method; App::run must run shutdown.
+            // Return without explicit teardown; dropping AppSession runs shutdown.
             AppExit::Success
         }
     }
@@ -538,7 +538,7 @@ fn module_ownership_and_resource_permission_are_enforced_across_host_runner_and_
 
     struct OwnershipCheckingRunner;
     impl Runner for OwnershipCheckingRunner {
-        fn run(self: Box<Self>, app: &mut App) -> AppExit {
+        fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
             // Runner cannot mutate or remove Host-owned ReadOnly startup config.
             assert_eq!(
                 app.context_mut().resource_mut::<StartupConfig>(),
@@ -596,7 +596,7 @@ fn module_ownership_and_resource_permission_are_enforced_across_host_runner_and_
 fn custom_runner_returning_before_init_skips_shutdown_and_finishes_app() {
     struct EarlyReturnRunner;
     impl Runner for EarlyReturnRunner {
-        fn run(self: Box<Self>, _app: &mut App) -> AppExit {
+        fn run(self: Box<Self>, _app: AppSession<'_>) -> AppExit {
             AppExit::Success
         }
     }
@@ -611,7 +611,6 @@ fn custom_runner_returning_before_init_skips_shutdown_and_finishes_app() {
         app.context().resource::<Trace>().unwrap().0,
         vec!["A:setup:None"]
     );
-    assert!(panic::catch_unwind(AssertUnwindSafe(|| app.init_modules())).is_err());
     assert!(panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = app.context_mut();
     }))
@@ -619,10 +618,65 @@ fn custom_runner_returning_before_init_skips_shutdown_and_finishes_app() {
 }
 
 #[test]
+fn dropping_app_session_early_runs_reverse_shutdown_before_runner_returns() {
+    use std::sync::{Arc, Mutex};
+
+    struct DropOrderModule {
+        label: &'static str,
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Module for DropOrderModule {
+        fn shutdown(&mut self, _ctx: &mut AppContext) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("{}:shutdown", self.label));
+        }
+    }
+
+    struct EarlyDropRunner {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Runner for EarlyDropRunner {
+        fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
+            app.init_modules();
+            drop(app);
+            self.events
+                .lock()
+                .unwrap()
+                .push("runner:after-session-drop".to_string());
+            AppExit::Success
+        }
+    }
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut app = App::init();
+    app.add_module(DropOrderModule {
+        label: "A",
+        events: Arc::clone(&events),
+    })
+    .add_module(DropOrderModule {
+        label: "B",
+        events: Arc::clone(&events),
+    })
+    .with_runner(EarlyDropRunner {
+        events: Arc::clone(&events),
+    });
+
+    assert_eq!(app.run(), AppExit::Success);
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["B:shutdown", "A:shutdown", "runner:after-session-drop"]
+    );
+}
+
+#[test]
 fn repeated_init_modules_while_running_is_noop() {
     struct DoubleResumeRunner;
     impl Runner for DoubleResumeRunner {
-        fn run(self: Box<Self>, app: &mut App) -> AppExit {
+        fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
             app.init_modules();
             app.init_modules();
             AppExit::Success
@@ -639,24 +693,6 @@ fn repeated_init_modules_while_running_is_noop() {
         app.context().resource::<Trace>().unwrap().0,
         vec!["A:setup:None", "A:init", "A:shutdown"]
     );
-}
-
-#[test]
-#[should_panic(expected = "App::init_modules called in invalid phase")]
-fn init_modules_before_run_panics() {
-    let mut app = App::init();
-    app.init_modules();
-}
-
-#[test]
-#[should_panic(expected = "App::init_modules called in invalid phase")]
-fn init_modules_on_finished_app_panics() {
-    let mut app = App::init();
-    app.insert_resource(Trace::default(), ResourcePermission::ReadWrite)
-        .add_module(LifecycleModule::new("A", Some(1)));
-
-    assert_eq!(app.run(), AppExit::Success);
-    app.init_modules();
 }
 
 #[test]
@@ -696,12 +732,6 @@ fn caught_panic_during_run_marks_app_finished() {
 
     let run_err = panic::catch_unwind(AssertUnwindSafe(|| app.run())).unwrap_err();
     assert!(panic_message(run_err).contains("simulated module failure"));
-
-    let tick_err = panic::catch_unwind(AssertUnwindSafe(|| app.tick())).unwrap_err();
-    assert!(panic_message(tick_err).contains("App::tick called in invalid phase ShutDown"));
-
-    let init_err = panic::catch_unwind(AssertUnwindSafe(|| app.init_modules())).unwrap_err();
-    assert!(panic_message(init_err).contains("App::init_modules called in invalid phase ShutDown"));
 
     let ctx_mut_err = panic::catch_unwind(AssertUnwindSafe(|| {
         let _ = app.context_mut();
@@ -747,7 +777,7 @@ fn exit_reconciliation_merges_runner_and_shutdown_errors() {
         returned_exit: AppExit,
     }
     impl Runner for FixedReturnRunner {
-        fn run(self: Box<Self>, app: &mut App) -> AppExit {
+        fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
             app.init_modules();
             if self.run_one_tick {
                 let _ = app.tick();
@@ -830,10 +860,19 @@ fn running_app_twice_panics() {
 }
 
 #[test]
-#[should_panic(expected = "App::tick called in invalid phase")]
+#[should_panic(expected = "AppSession::tick called in invalid phase")]
 fn ticking_before_init_panics() {
+    struct TickBeforeInitRunner;
+    impl Runner for TickBeforeInitRunner {
+        fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
+            let _ = app.tick();
+            AppExit::Success
+        }
+    }
+
     let mut app = App::init();
-    let _ = app.tick();
+    app.with_runner(TickBeforeInitRunner);
+    let _ = app.run();
 }
 
 #[test]

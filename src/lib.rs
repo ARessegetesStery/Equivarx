@@ -24,6 +24,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::core::resources::Error as ResourceError;
+    use crate::core::runner::AppSession;
     use crate::core::runtime::{JoinError, TaskHandle};
     use crate::prelude::{
         App, AppContext, AppExit, AppInitConfig, AppMode, ButtonState, Event, EventTracker,
@@ -85,7 +86,7 @@ mod tests {
 
         struct CustomRunner;
         impl Runner for CustomRunner {
-            fn run(self: Box<Self>, _app: &mut App) -> AppExit {
+            fn run(self: Box<Self>, _app: AppSession<'_>) -> AppExit {
                 AppExit::Success
             }
         }

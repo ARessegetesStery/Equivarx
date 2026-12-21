@@ -8,7 +8,7 @@
 //! ([`events::Event`], [`events::EventTracker`]), frame timing
 //! ([`time::FrameClock`], [`time::FrameTime`]), uniform exit signaling
 //! ([`exit::AppExit`]), pluggable main-loop runners ([`runner::Runner`],
-//! [`runner::HeadlessRunner`]), and the core async I/O runtime
+//! [`runner::AppSession`], [`runner::HeadlessRunner`]), and the core async I/O runtime
 //! ([`runtime::IoRuntime`], [`runtime::TaskHandle`], [`runtime::JoinError`]).
 
 pub mod app;

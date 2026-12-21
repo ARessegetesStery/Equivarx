@@ -3,11 +3,10 @@
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-use eqx_core::app::App;
 use eqx_core::events::EventTracker;
 use eqx_core::exit::AppExit;
 use eqx_core::resources::{Resource, ResourcePermission};
-use eqx_core::runner::Runner;
+use eqx_core::runner::{AppSession, Runner};
 use eqx_utils::input::{
     CursorMoved, KeyboardInput, KeyboardState, MouseButtonInput, MouseMotion, MouseState,
     MouseWheel,
@@ -15,7 +14,7 @@ use eqx_utils::input::{
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{Window as WinitWindow, WindowId};
@@ -90,8 +89,9 @@ impl WindowConfig {
 ///
 /// Live during [`eqx_core::module::Module::init`] and
 /// [`eqx_core::module::Module::update`] while [`WindowRunner`] owns the event
-/// loop; removed before [`WindowRunner`] returns so the OS window is destroyed
-/// before [`App::run`] finishes.
+/// loop; removed alongside module shutdown while the event loop is still
+/// dispatching so the OS window is destroyed before
+/// [`eqx_core::app::App::run`] finishes.
 pub struct PrimaryWindow {
     window: Arc<WinitWindow>,
     focused: bool,
@@ -143,8 +143,8 @@ impl Resource for PrimaryWindow {}
 /// Pluggable [`Runner`] hosting a primary OS window via `winit`'s event loop.
 ///
 /// Translates OS window and device events into engine-native events and
-/// persistent input resources, drives [`App::tick`] on each redraw, and drains
-/// [`CursorCaptureRequest`] events after each tick.
+/// persistent input resources, drives [`AppSession::tick`] on each redraw, and
+/// drains [`CursorCaptureRequest`] events after each tick.
 pub struct WindowRunner {
     config: WindowConfig,
 }
@@ -157,7 +157,7 @@ impl WindowRunner {
 }
 
 impl Runner for WindowRunner {
-    fn run(self: Box<Self>, app: &mut App) -> AppExit {
+    fn run(self: Box<Self>, app: AppSession<'_>) -> AppExit {
         if app.module_count() == 0 {
             log::warn!("WindowRunner started with zero registered modules; exiting immediately");
             return AppExit::Success;
@@ -173,27 +173,25 @@ impl Runner for WindowRunner {
 
         let close_on_request = self.config.close_on_request;
         let mut handler = WinitAppHandler {
-            app,
+            app: Some(app),
             config: self.config,
             driver: RunnerDriver::new(close_on_request),
             window: None,
+            window_id: None,
+            tearing_down: false,
+            teardown_wait_passes: 0,
         };
 
         let loop_result = event_loop.run_app(&mut handler);
         let mut exit = handler.driver.exit;
+        if let Some(mut app) = handler.app.take() {
+            let _ = app.context_mut().remove_resource::<PrimaryWindow>();
+        }
         drop(handler);
-
-        // Drop the runner's PrimaryWindow resource so no Arc<WinitWindow>
-        // lingers in AppContext after App::run finishes.
-        let _ = app.context_mut().remove_resource::<PrimaryWindow>();
 
         if let Err(err) = loop_result {
             log::error!("winit event loop failed: {err}");
             merge_exit(&mut exit, AppExit::Error(ERROR_EXIT_CODE));
-        }
-
-        if let Some(app_exit) = app.exit_status() {
-            merge_exit(&mut exit, app_exit);
         }
 
         exit.unwrap_or(AppExit::Success)
@@ -201,10 +199,12 @@ impl Runner for WindowRunner {
 }
 
 /// Pure crate-internal state machine driving input/window events, ticks, and
-/// cursor capture against [`App`], kept separate from [`EventLoop`] so headless
-/// tests can verify runner behavior deterministically.
+/// cursor capture against [`AppSession`], kept separate from [`EventLoop`] so
+/// headless tests can verify runner behavior deterministically.
 struct RunnerDriver {
     is_focused: bool,
+    is_minimized: bool,
+    pending_paused_tick: bool,
     close_on_request: bool,
     cursor_capture_tracker: EventTracker<CursorCaptureRequest>,
     exit: Option<AppExit>,
@@ -214,17 +214,30 @@ impl RunnerDriver {
     fn new(close_on_request: bool) -> Self {
         Self {
             is_focused: false,
+            is_minimized: false,
+            pending_paused_tick: false,
             close_on_request,
             cursor_capture_tracker: EventTracker::new(),
             exit: None,
         }
     }
 
+    fn set_surface_size(&mut self, width: u32, height: u32) {
+        self.is_minimized = width == 0 || height == 0;
+    }
+
+    fn should_request_redraw(&self) -> bool {
+        self.exit.is_none() && !self.is_minimized
+    }
+
     fn record_exit(&mut self, incoming: AppExit) {
         merge_exit(&mut self.exit, incoming);
     }
 
-    fn insert_input_and_capture_resources(&mut self, app: &mut App) -> Result<(), AppExit> {
+    fn insert_input_and_capture_resources(
+        &mut self,
+        app: &mut AppSession<'_>,
+    ) -> Result<(), AppExit> {
         let ctx = app.context_mut();
         if let Err(err) = ctx.insert_resource(KeyboardState::new(), ResourcePermission::ReadOnly) {
             log::error!("WindowRunner failed to insert KeyboardState resource: {err}");
@@ -249,7 +262,7 @@ impl RunnerDriver {
         Ok(())
     }
 
-    fn init_modules(&mut self, app: &mut App) -> Option<AppExit> {
+    fn init_modules(&mut self, app: &mut AppSession<'_>) -> Option<AppExit> {
         app.init_modules();
         if let Some(exit) = app.exit_status() {
             self.record_exit(exit);
@@ -257,7 +270,7 @@ impl RunnerDriver {
         self.exit
     }
 
-    fn handle_keyboard_input(&mut self, app: &mut App, event: KeyboardInput) {
+    fn handle_keyboard_input(&mut self, app: &mut AppSession<'_>, event: KeyboardInput) {
         let ctx = app.context_mut();
         ctx.send_event(event);
         if let Ok(Some(keyboard)) = ctx.resource_mut::<KeyboardState>() {
@@ -265,7 +278,7 @@ impl RunnerDriver {
         }
     }
 
-    fn handle_mouse_button(&mut self, app: &mut App, event: MouseButtonInput) {
+    fn handle_mouse_button(&mut self, app: &mut AppSession<'_>, event: MouseButtonInput) {
         let ctx = app.context_mut();
         ctx.send_event(event);
         if let Ok(Some(mouse)) = ctx.resource_mut::<MouseState>() {
@@ -273,7 +286,7 @@ impl RunnerDriver {
         }
     }
 
-    fn handle_cursor_moved(&mut self, app: &mut App, event: CursorMoved) {
+    fn handle_cursor_moved(&mut self, app: &mut AppSession<'_>, event: CursorMoved) {
         let ctx = app.context_mut();
         ctx.send_event(event);
         if let Ok(Some(mouse)) = ctx.resource_mut::<MouseState>() {
@@ -281,13 +294,13 @@ impl RunnerDriver {
         }
     }
 
-    fn handle_cursor_left(&mut self, app: &mut App) {
+    fn handle_cursor_left(&mut self, app: &mut AppSession<'_>) {
         if let Ok(Some(mouse)) = app.context_mut().resource_mut::<MouseState>() {
             mouse.clear_position();
         }
     }
 
-    fn handle_mouse_motion(&mut self, app: &mut App, event: MouseMotion) {
+    fn handle_mouse_motion(&mut self, app: &mut AppSession<'_>, event: MouseMotion) {
         if !self.is_focused {
             return;
         }
@@ -298,7 +311,7 @@ impl RunnerDriver {
         }
     }
 
-    fn handle_mouse_wheel(&mut self, app: &mut App, event: MouseWheel) {
+    fn handle_mouse_wheel(&mut self, app: &mut AppSession<'_>, event: MouseWheel) {
         let ctx = app.context_mut();
         ctx.send_event(event);
         if let Ok(Some(mouse)) = ctx.resource_mut::<MouseState>() {
@@ -306,11 +319,20 @@ impl RunnerDriver {
         }
     }
 
-    fn handle_window_resized(&mut self, app: &mut App, event: WindowResized) {
+    fn handle_window_resized(&mut self, app: &mut AppSession<'_>, event: WindowResized) -> bool {
         app.context_mut().send_event(event);
+        let minimized = event.width == 0 || event.height == 0;
+        self.is_minimized = minimized;
+        if minimized {
+            self.pending_paused_tick = true;
+            false
+        } else {
+            self.pending_paused_tick = false;
+            self.exit.is_none()
+        }
     }
 
-    fn handle_window_focused(&mut self, app: &mut App, event: WindowFocused) {
+    fn handle_window_focused(&mut self, app: &mut AppSession<'_>, event: WindowFocused) {
         self.is_focused = event.focused;
         let ctx = app.context_mut();
         ctx.send_event(event);
@@ -325,13 +347,23 @@ impl RunnerDriver {
                 mouse.clear();
             }
         }
+        if self.is_minimized {
+            self.pending_paused_tick = true;
+        }
     }
 
-    fn handle_scale_factor_changed(&mut self, app: &mut App, event: WindowScaleFactorChanged) {
+    fn handle_scale_factor_changed(
+        &mut self,
+        app: &mut AppSession<'_>,
+        event: WindowScaleFactorChanged,
+    ) {
         app.context_mut().send_event(event);
+        if self.is_minimized {
+            self.pending_paused_tick = true;
+        }
     }
 
-    fn handle_close_requested(&mut self, app: &mut App) -> bool {
+    fn handle_close_requested(&mut self, app: &mut AppSession<'_>) -> bool {
         let ctx = app.context_mut();
         ctx.send_event(WindowCloseRequested::new());
         if self.close_on_request {
@@ -339,14 +371,23 @@ impl RunnerDriver {
             self.record_exit(AppExit::Success);
             true
         } else {
+            if self.is_minimized {
+                self.pending_paused_tick = true;
+            }
             false
         }
     }
 
-    fn tick_frame<F>(&mut self, app: &mut App, mut apply_cursor_capture: F) -> Option<AppExit>
+    fn tick_frame<F>(
+        &mut self,
+        app: &mut AppSession<'_>,
+        mut apply_cursor_capture: F,
+    ) -> Option<AppExit>
     where
         F: FnMut(CursorGrabMode, bool) -> Result<(), String>,
     {
+        self.pending_paused_tick = false;
+
         if let Some(exit) = app.tick() {
             self.record_exit(exit);
         }
@@ -381,18 +422,62 @@ impl RunnerDriver {
 
         self.exit
     }
+
+    fn on_about_to_wait<F>(
+        &mut self,
+        app: &mut AppSession<'_>,
+        apply_cursor_capture: F,
+    ) -> Option<AppExit>
+    where
+        F: FnMut(CursorGrabMode, bool) -> Result<(), String>,
+    {
+        if self.exit.is_some() || !self.pending_paused_tick {
+            return self.exit;
+        }
+        self.tick_frame(app, apply_cursor_capture)
+    }
 }
 
 struct WinitAppHandler<'a> {
-    app: &'a mut App,
+    app: Option<AppSession<'a>>,
     config: WindowConfig,
     driver: RunnerDriver,
     window: Option<Arc<WinitWindow>>,
+    window_id: Option<WindowId>,
+    tearing_down: bool,
+    teardown_wait_passes: u8,
+}
+
+impl WinitAppHandler<'_> {
+    /// Drops `PrimaryWindow`, drops `AppSession` (running reverse-order module
+    /// shutdown so `WindowDisplay` releases its `wgpu::Surface<'static>`), and
+    /// drops the final `Arc<WinitWindow>` while the event loop is still
+    /// actively dispatching so Win32 processes the queued destroy message
+    /// before `run_app` returns.
+    fn begin_exit(&mut self, event_loop: &ActiveEventLoop) {
+        if self.tearing_down {
+            return;
+        }
+        self.tearing_down = true;
+
+        if let Some(mut app) = self.app.take() {
+            let _ = app.context_mut().remove_resource::<PrimaryWindow>();
+        }
+
+        let had_window = self.window.take().is_some();
+        if had_window {
+            self.teardown_wait_passes = 0;
+            event_loop.set_control_flow(ControlFlow::Poll);
+        } else {
+            self.window_id = None;
+            event_loop.exit();
+        }
+    }
 }
 
 impl ApplicationHandler for WinitAppHandler<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() || self.driver.exit.is_some() {
+        if self.tearing_down || self.window.is_some() || self.driver.exit.is_some() {
             return;
         }
 
@@ -410,42 +495,56 @@ impl ApplicationHandler for WinitAppHandler<'_> {
             Err(err) => {
                 log::error!("Failed to create primary window: {err}");
                 self.driver.record_exit(AppExit::Error(ERROR_EXIT_CODE));
-                event_loop.exit();
+                self.begin_exit(event_loop);
                 return;
             }
         };
 
         let initial_focused = window.has_focus();
+        self.window_id = Some(window.id());
+        self.window = Some(window);
 
-        if let Err(err) = self.app.context_mut().insert_resource(
-            PrimaryWindow::new(Arc::clone(&window), initial_focused),
-            ResourcePermission::ReadOnly,
-        ) {
+        let primary_window = {
+            let Some(window) = self.window.as_ref() else {
+                self.begin_exit(event_loop);
+                return;
+            };
+            PrimaryWindow::new(Arc::clone(window), initial_focused)
+        };
+
+        let Some(app) = self.app.as_mut() else {
+            self.begin_exit(event_loop);
+            return;
+        };
+
+        if let Err(err) = app
+            .context_mut()
+            .insert_resource(primary_window, ResourcePermission::ReadOnly)
+        {
             log::error!("WindowRunner failed to insert PrimaryWindow resource: {err}");
             self.driver.record_exit(AppExit::Error(ERROR_EXIT_CODE));
-            event_loop.exit();
+            self.begin_exit(event_loop);
             return;
         }
 
-        if self
-            .driver
-            .insert_input_and_capture_resources(self.app)
-            .is_err()
-        {
-            event_loop.exit();
+        if self.driver.insert_input_and_capture_resources(app).is_err() {
+            self.begin_exit(event_loop);
             return;
         }
 
         self.driver.is_focused = initial_focused;
 
-        if self.driver.init_modules(self.app).is_some() {
-            event_loop.exit();
+        if self.driver.init_modules(app).is_some() {
+            self.begin_exit(event_loop);
             return;
         }
 
-        self.window = Some(window);
         if let Some(window) = self.window.as_ref() {
-            window.request_redraw();
+            let size = window.inner_size();
+            self.driver.set_surface_size(size.width, size.height);
+            if self.driver.should_request_redraw() {
+                window.request_redraw();
+            }
         }
     }
 
@@ -455,6 +554,13 @@ impl ApplicationHandler for WinitAppHandler<'_> {
         window_id: WindowId,
         event: WindowEvent,
     ) {
+        if self.tearing_down {
+            if matches!(event, WindowEvent::Destroyed) && Some(window_id) == self.window_id {
+                self.window_id = None;
+                event_loop.exit();
+            }
+            return;
+        }
         if self.driver.exit.is_some() {
             return;
         }
@@ -464,6 +570,9 @@ impl ApplicationHandler for WinitAppHandler<'_> {
         if window_id != window.id() {
             return;
         }
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
 
         match event {
             WindowEvent::KeyboardInput {
@@ -473,7 +582,7 @@ impl ApplicationHandler for WinitAppHandler<'_> {
             } => {
                 if let Some(native) = winit_event_bridge::translate_key_event(&event, is_synthetic)
                 {
-                    self.driver.handle_keyboard_input(self.app, native);
+                    self.driver.handle_keyboard_input(app, native);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -481,54 +590,53 @@ impl ApplicationHandler for WinitAppHandler<'_> {
                     winit_event_bridge::translate_mouse_button(button),
                     winit_event_bridge::translate_button_state(state),
                 );
-                self.driver.handle_mouse_button(self.app, native);
+                self.driver.handle_mouse_button(app, native);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let native = winit_event_bridge::translate_cursor_moved(position);
-                self.driver.handle_cursor_moved(self.app, native);
+                self.driver.handle_cursor_moved(app, native);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.driver.handle_cursor_left(self.app);
+                self.driver.handle_cursor_left(app);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let native = winit_event_bridge::translate_scroll_delta(delta);
-                self.driver.handle_mouse_wheel(self.app, native);
+                self.driver.handle_mouse_wheel(app, native);
             }
             WindowEvent::Resized(size) => {
                 let native = winit_event_bridge::translate_window_resized(size);
-                self.driver.handle_window_resized(self.app, native);
-                window.request_redraw();
+                if self.driver.handle_window_resized(app, native) {
+                    window.request_redraw();
+                }
             }
             WindowEvent::Focused(focused) => {
                 let native = winit_event_bridge::translate_window_focused(focused);
-                self.driver.handle_window_focused(self.app, native);
+                self.driver.handle_window_focused(app, native);
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let native = winit_event_bridge::translate_window_scale_factor(scale_factor);
-                self.driver.handle_scale_factor_changed(self.app, native);
+                self.driver.handle_scale_factor_changed(app, native);
             }
             WindowEvent::CloseRequested => {
-                if self.driver.handle_close_requested(self.app) {
-                    event_loop.exit();
+                if self.driver.handle_close_requested(app) {
+                    self.begin_exit(event_loop);
                 }
             }
             WindowEvent::RedrawRequested => {
-                let exit = self.driver.tick_frame(self.app, |mode, visible| {
-                    let grab_res = window
-                        .set_cursor_grab(winit_event_bridge::translate_cursor_grab_mode(mode))
-                        .map_err(|err| err.to_string());
-                    window.set_cursor_visible(visible);
-                    grab_res
+                let exit = self.driver.tick_frame(app, |mode, visible| {
+                    apply_cursor_capture(window, mode, visible)
                 });
 
                 if exit.is_some() {
-                    event_loop.exit();
+                    self.begin_exit(event_loop);
                 } else {
                     // Pause continuous redraws while minimized (0 x 0) so the CPU
                     // does not spin unthrottled when surface presentation is skipped;
-                    // WindowEvent::Resized wakes the loop back up on restore.
+                    // discrete lifecycle events while paused trigger a single catch-up
+                    // tick via about_to_wait, and non-zero Resized resumes redraws.
                     let size = window.inner_size();
-                    if size.width > 0 && size.height > 0 {
+                    self.driver.set_surface_size(size.width, size.height);
+                    if self.driver.should_request_redraw() {
                         window.request_redraw();
                     }
                 }
@@ -543,14 +651,59 @@ impl ApplicationHandler for WinitAppHandler<'_> {
         _device_id: DeviceId,
         event: DeviceEvent,
     ) {
-        if self.window.is_none() || self.driver.exit.is_some() {
+        if self.tearing_down || self.window.is_none() || self.driver.exit.is_some() {
             return;
         }
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
         if let DeviceEvent::MouseMotion { delta } = event {
             let native = winit_event_bridge::translate_mouse_motion(delta);
-            self.driver.handle_mouse_motion(self.app, native);
+            self.driver.handle_mouse_motion(app, native);
         }
     }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.tearing_down {
+            // Pump at least one full OS iteration so asynchronous window destroy
+            // messages (such as Win32 DESTROY_MSG_ID) execute before stopping the
+            // loop, while guaranteeing exit on platforms that destroy synchronously
+            // without emitting WindowEvent::Destroyed.
+            if self.teardown_wait_passes >= 1 {
+                self.window_id = None;
+                event_loop.exit();
+            } else {
+                self.teardown_wait_passes += 1;
+            }
+            return;
+        }
+
+        let (Some(app), Some(window)) = (self.app.as_mut(), self.window.as_ref()) else {
+            return;
+        };
+        let exit = self.driver.on_about_to_wait(app, |mode, visible| {
+            apply_cursor_capture(window, mode, visible)
+        });
+        if exit.is_some() {
+            self.begin_exit(event_loop);
+        }
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.begin_exit(event_loop);
+    }
+}
+
+fn apply_cursor_capture(
+    window: &WinitWindow,
+    mode: CursorGrabMode,
+    visible: bool,
+) -> Result<(), String> {
+    let grab_res = window
+        .set_cursor_grab(winit_event_bridge::translate_cursor_grab_mode(mode))
+        .map_err(|err| err.to_string());
+    window.set_cursor_visible(visible);
+    grab_res
 }
 
 fn merge_exit(slot: &mut Option<AppExit>, incoming: AppExit) {
@@ -626,14 +779,14 @@ mod tests {
     }
 
     impl Runner for MockWindowRunner {
-        fn run(mut self: Box<Self>, app: &mut App) -> AppExit {
+        fn run(mut self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
             let mut driver = RunnerDriver::new(self.close_on_request);
             driver.is_focused = self.initial_focused;
 
-            if let Err(exit) = driver.insert_input_and_capture_resources(app) {
+            if let Err(exit) = driver.insert_input_and_capture_resources(&mut app) {
                 return exit;
             }
-            if let Some(exit) = driver.init_modules(app) {
+            if let Some(exit) = driver.init_modules(&mut app) {
                 return exit;
             }
 
@@ -642,23 +795,25 @@ mod tests {
                     break;
                 }
                 match step {
-                    ScriptStep::Key(ev) => driver.handle_keyboard_input(app, ev),
-                    ScriptStep::MouseButton(ev) => driver.handle_mouse_button(app, ev),
-                    ScriptStep::CursorMoved(ev) => driver.handle_cursor_moved(app, ev),
-                    ScriptStep::CursorLeft => driver.handle_cursor_left(app),
-                    ScriptStep::MouseMotion(ev) => driver.handle_mouse_motion(app, ev),
-                    ScriptStep::MouseWheel(ev) => driver.handle_mouse_wheel(app, ev),
-                    ScriptStep::Resized(ev) => driver.handle_window_resized(app, ev),
-                    ScriptStep::Focused(ev) => driver.handle_window_focused(app, ev),
-                    ScriptStep::ScaleFactor(ev) => driver.handle_scale_factor_changed(app, ev),
+                    ScriptStep::Key(ev) => driver.handle_keyboard_input(&mut app, ev),
+                    ScriptStep::MouseButton(ev) => driver.handle_mouse_button(&mut app, ev),
+                    ScriptStep::CursorMoved(ev) => driver.handle_cursor_moved(&mut app, ev),
+                    ScriptStep::CursorLeft => driver.handle_cursor_left(&mut app),
+                    ScriptStep::MouseMotion(ev) => driver.handle_mouse_motion(&mut app, ev),
+                    ScriptStep::MouseWheel(ev) => driver.handle_mouse_wheel(&mut app, ev),
+                    ScriptStep::Resized(ev) => {
+                        let _ = driver.handle_window_resized(&mut app, ev);
+                    }
+                    ScriptStep::Focused(ev) => driver.handle_window_focused(&mut app, ev),
+                    ScriptStep::ScaleFactor(ev) => driver.handle_scale_factor_changed(&mut app, ev),
                     ScriptStep::CloseRequested => {
-                        if driver.handle_close_requested(app) {
+                        if driver.handle_close_requested(&mut app) {
                             break;
                         }
                     }
                     ScriptStep::Tick => {
                         if driver
-                            .tick_frame(app, &mut *self.cursor_capture_handler)
+                            .tick_frame(&mut app, &mut *self.cursor_capture_handler)
                             .is_some()
                         {
                             break;
@@ -927,6 +1082,216 @@ mod tests {
         assert_eq!(*ticks_b.lock().unwrap(), 1);
         assert!(*saw_close_b.lock().unwrap());
         assert!(*shutdown_b.lock().unwrap());
+    }
+
+    #[test]
+    fn minimized_window_pauses_redraws_and_runs_single_catchup_tick_for_lifecycle_events() {
+        #[derive(Debug, Clone, Copy)]
+        enum OsEvent {
+            Resized(u32, u32),
+            Focused(bool),
+            ScaleFactor(f64),
+            CloseRequested,
+        }
+
+        #[derive(Debug, Clone, PartialEq)]
+        struct LifecycleObservation {
+            frame: u64,
+            resizes: Vec<WindowResized>,
+            focuses: Vec<WindowFocused>,
+            scales: Vec<WindowScaleFactorChanged>,
+            closes: usize,
+        }
+
+        struct ScheduledMockRunner {
+            close_on_request: bool,
+            initial_size: (u32, u32),
+            turns: Vec<Vec<OsEvent>>,
+            turns_executed: Arc<Mutex<usize>>,
+        }
+
+        impl Runner for ScheduledMockRunner {
+            fn run(self: Box<Self>, mut app: AppSession<'_>) -> AppExit {
+                let mut driver = RunnerDriver::new(self.close_on_request);
+                if let Err(exit) = driver.insert_input_and_capture_resources(&mut app) {
+                    return exit;
+                }
+                if let Some(exit) = driver.init_modules(&mut app) {
+                    return exit;
+                }
+
+                let mut surface_size = self.initial_size;
+                driver.set_surface_size(surface_size.0, surface_size.1);
+                let mut redraw_requested = driver.should_request_redraw();
+
+                for burst in self.turns {
+                    if driver.exit.is_some() {
+                        break;
+                    }
+                    *self.turns_executed.lock().unwrap() += 1;
+
+                    for ev in burst {
+                        match ev {
+                            OsEvent::Resized(w, h) => {
+                                surface_size = (w, h);
+                                if driver.handle_window_resized(&mut app, WindowResized::new(w, h))
+                                {
+                                    redraw_requested = true;
+                                } else if w == 0 || h == 0 {
+                                    // Model strict compositors that do not deliver RedrawRequested
+                                    // while minimized.
+                                    redraw_requested = false;
+                                }
+                            }
+                            OsEvent::Focused(focused) => {
+                                driver.handle_window_focused(&mut app, WindowFocused::new(focused));
+                            }
+                            OsEvent::ScaleFactor(scale) => {
+                                driver.handle_scale_factor_changed(
+                                    &mut app,
+                                    WindowScaleFactorChanged::new(scale),
+                                );
+                            }
+                            OsEvent::CloseRequested => {
+                                if driver.handle_close_requested(&mut app) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if driver.exit.is_some() {
+                        break;
+                    }
+
+                    if redraw_requested {
+                        redraw_requested = false;
+                        if driver.tick_frame(&mut app, |_, _| Ok(())).is_some() {
+                            break;
+                        }
+                        driver.set_surface_size(surface_size.0, surface_size.1);
+                        if driver.should_request_redraw() {
+                            redraw_requested = true;
+                        }
+                    }
+
+                    if driver.on_about_to_wait(&mut app, |_, _| Ok(())).is_some() {
+                        break;
+                    }
+                }
+
+                driver
+                    .exit
+                    .or_else(|| app.exit_status())
+                    .unwrap_or(AppExit::Success)
+            }
+        }
+
+        struct LifecycleObserver {
+            exit_on_close: bool,
+            log: Arc<Mutex<Vec<LifecycleObservation>>>,
+            resize_tracker: EventTracker<WindowResized>,
+            focus_tracker: EventTracker<WindowFocused>,
+            scale_tracker: EventTracker<WindowScaleFactorChanged>,
+            close_tracker: EventTracker<WindowCloseRequested>,
+        }
+
+        impl LifecycleObserver {
+            fn new(exit_on_close: bool, log: Arc<Mutex<Vec<LifecycleObservation>>>) -> Self {
+                Self {
+                    exit_on_close,
+                    log,
+                    resize_tracker: EventTracker::new(),
+                    focus_tracker: EventTracker::new(),
+                    scale_tracker: EventTracker::new(),
+                    close_tracker: EventTracker::new(),
+                }
+            }
+        }
+
+        impl Module for LifecycleObserver {
+            fn update(&mut self, ctx: &mut AppContext) {
+                let resizes = ctx.collect_events(&mut self.resize_tracker);
+                let focuses = ctx.collect_events(&mut self.focus_tracker);
+                let scales = ctx.collect_events(&mut self.scale_tracker);
+                let closes = ctx.collect_events(&mut self.close_tracker).len();
+                self.log.lock().unwrap().push(LifecycleObservation {
+                    frame: ctx.time().frame_count(),
+                    resizes,
+                    focuses,
+                    scales,
+                    closes,
+                });
+                if self.exit_on_close && closes > 0 {
+                    ctx.send_event(AppExit::Success);
+                }
+            }
+        }
+
+        // Case 1: close_on_request == false while minimized triggers one automatic
+        // catch-up tick (no manual tick injected) so the module receives
+        // WindowCloseRequested and exits cleanly before later turns run.
+        let log_exit = Arc::new(Mutex::new(Vec::new()));
+        let turns_exit = Arc::new(Mutex::new(0));
+        let mut app_exit = App::init();
+        app_exit
+            .with_runner(ScheduledMockRunner {
+                close_on_request: false,
+                initial_size: (1280, 720),
+                turns: vec![
+                    vec![],                                                // tick 1 (normal)
+                    vec![OsEvent::Resized(0, 0), OsEvent::Focused(false)], // tick 2 (coalesced)
+                    vec![],                                                // idle while minimized
+                    vec![OsEvent::CloseRequested],                         // tick 3 -> exits
+                    vec![],                                                // must not run
+                ],
+                turns_executed: Arc::clone(&turns_exit),
+            })
+            .add_module(LifecycleObserver::new(true, Arc::clone(&log_exit)));
+
+        assert_eq!(app_exit.run(), AppExit::Success);
+        assert_eq!(*turns_exit.lock().unwrap(), 4);
+        let obs_exit = log_exit.lock().unwrap();
+        assert_eq!(obs_exit.len(), 3);
+        assert_eq!(obs_exit[0].frame, 1);
+        assert_eq!(obs_exit[1].frame, 2);
+        assert_eq!(obs_exit[1].resizes, vec![WindowResized::new(0, 0)]);
+        assert_eq!(obs_exit[1].focuses, vec![WindowFocused::new(false)]);
+        assert_eq!(obs_exit[2].frame, 3);
+        assert_eq!(obs_exit[2].closes, 1);
+
+        // Case 2: ignored close and scale-factor change while minimized each run
+        // one catch-up tick then return to 0-tick idle until restore resumes redraws.
+        let log_stay = Arc::new(Mutex::new(Vec::new()));
+        let turns_stay = Arc::new(Mutex::new(0));
+        let mut app_stay = App::init();
+        app_stay
+            .with_runner(ScheduledMockRunner {
+                close_on_request: false,
+                initial_size: (1280, 720),
+                turns: vec![
+                    vec![],                            // tick 1 (normal)
+                    vec![OsEvent::Resized(0, 0)],      // tick 2 (minimized catch-up)
+                    vec![OsEvent::Focused(false)],     // tick 3 (standalone focus catch-up)
+                    vec![OsEvent::ScaleFactor(2.0)],   // tick 4 (scale catch-up)
+                    vec![OsEvent::CloseRequested],     // tick 5 (close catch-up, ignored)
+                    vec![],                            // 0 ticks (back to idle)
+                    vec![OsEvent::Resized(1280, 720)], // tick 6 (restore resumes redraws)
+                    vec![],                            // tick 7 (continuous redraws active)
+                ],
+                turns_executed: Arc::clone(&turns_stay),
+            })
+            .add_module(LifecycleObserver::new(false, Arc::clone(&log_stay)));
+
+        assert_eq!(app_stay.run(), AppExit::Success);
+        assert_eq!(*turns_stay.lock().unwrap(), 8);
+        let obs_stay = log_stay.lock().unwrap();
+        assert_eq!(obs_stay.len(), 7);
+        assert_eq!(obs_stay[2].focuses, vec![WindowFocused::new(false)]);
+        assert_eq!(obs_stay[3].scales, vec![WindowScaleFactorChanged::new(2.0)]);
+        assert_eq!(obs_stay[4].closes, 1);
+        assert_eq!(obs_stay[5].resizes, vec![WindowResized::new(1280, 720)]);
+        assert_eq!(obs_stay[6].frame, 7);
     }
 
     #[test]

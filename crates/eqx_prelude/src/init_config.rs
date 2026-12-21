@@ -24,7 +24,7 @@ pub enum AppMode {
 pub struct AppInitConfig {
     /// Execution mode (headless or windowed).
     pub mode: AppMode,
-    /// Frame clock used by [`App::tick`].
+    /// Frame clock used on each frame tick during [`App::run`].
     pub clock: FrameClock,
 }
 

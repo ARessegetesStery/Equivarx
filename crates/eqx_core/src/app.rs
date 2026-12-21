@@ -3,7 +3,7 @@ use crate::events::EventTracker;
 use crate::exit::AppExit;
 use crate::module::{Module, ModuleId};
 use crate::resources::{Resource, ResourceOwner, ResourcePermission};
-use crate::runner::{HeadlessRunner, Runner};
+use crate::runner::{AppSession, HeadlessRunner, Runner};
 use crate::runtime::IoRuntime;
 use crate::time::{ClockDriver, FrameClock};
 use log::{info, warn};
@@ -97,7 +97,7 @@ impl App {
         self
     }
 
-    /// Configures the frame clock used by [`App::tick`].
+    /// Configures the frame clock used by [`AppSession::tick`].
     ///
     /// # Panics
     ///
@@ -134,8 +134,9 @@ impl App {
         &self.context
     }
 
-    /// Returns a mutable reference to [`AppContext`] with the current active
-    /// ownership (host before [`App::run`], or runner inside [`Runner::run`]).
+    /// Returns a mutable reference to [`AppContext`] with host ownership before
+    /// [`App::run`] (inside [`Runner::run`], runners access [`AppContext`]
+    /// through [`AppSession::context_mut`]).
     ///
     /// # Panics
     ///
@@ -153,15 +154,10 @@ impl App {
     /// Runs [`Module::init`] on every registered module in registration order,
     /// anchors the frame clock, and polls [`AppExit`].
     ///
-    /// Intended for [`Runner`] implementations once their host environment is
-    /// ready. Calling on an already-initialized `App` logs a warning and
-    /// no-ops (to tolerate repeated platform resume callbacks).
-    ///
-    /// # Panics
-    ///
-    /// Panics if called before [`App::run`] starts or after [`App::run`] has
-    /// finished.
-    pub fn init_modules(&mut self) {
+    /// Called through [`AppSession::init_modules`] once the active [`Runner`]'s
+    /// host environment is ready. Calling on an already-initialized `App` logs
+    /// a warning and no-ops (to tolerate repeated platform resume callbacks).
+    pub(crate) fn init_modules(&mut self) {
         match self.phase {
             LifecyclePhase::SetUp => {
                 for entry in &mut self.modules {
@@ -175,10 +171,13 @@ impl App {
                 self.phase = LifecyclePhase::Running;
             }
             LifecyclePhase::Running => {
-                warn!("App::init_modules called when modules are already initialized; ignoring");
+                warn!("AppSession::init_modules called when modules are already initialized; ignoring");
             }
             LifecyclePhase::ShutDown | LifecyclePhase::Unstarted => {
-                panic!("App::init_modules called in invalid phase {:?}", self.phase);
+                panic!(
+                    "AppSession::init_modules called in invalid phase {:?}",
+                    self.phase
+                );
             }
         }
     }
@@ -191,16 +190,11 @@ impl App {
     /// between ticks (by a [`Runner`], or during `setup`/`init`) a one-tick
     /// lifetime, while events emitted during [`Module::update`] remain
     /// readable for the rest of the current tick and all of the next tick.
-    ///
-    /// # Panics
-    ///
-    /// Panics if called outside the running phase (before [`App::init_modules`]
-    /// or after [`App::run`] finishes).
-    pub fn tick(&mut self) -> Option<AppExit> {
+    pub(crate) fn tick(&mut self) -> Option<AppExit> {
         assert_eq!(
             self.phase,
             LifecyclePhase::Running,
-            "App::tick called in invalid phase {:?}",
+            "AppSession::tick called in invalid phase {:?}",
             self.phase
         );
         self.poll_exit();
@@ -229,18 +223,21 @@ impl App {
         self.exit
     }
 
-    /// Runs module setup, hands control to the configured [`Runner`] (default
-    /// [`HeadlessRunner`]), runs reverse-order module shutdown, and returns
-    /// the reconciled [`AppExit`].
+    /// Runs module setup, hands a scoped [`AppSession`] to the configured
+    /// [`Runner`] (default [`HeadlessRunner`]), and returns the reconciled
+    /// [`AppExit`].
     ///
     /// If any module emits [`AppExit`] during [`Module::setup`], remaining
     /// setup hooks, the runner, [`Module::init`], and [`Module::shutdown`] are
-    /// skipped and that exit status is returned immediately. Otherwise, the
-    /// runner's return value is reconciled with any [`AppExit`] emitted before
-    /// or during shutdown (`AppExit::Error` overrides `AppExit::Success`,
-    /// preserving the first error code). Once `run` returns (or unwinds from a
-    /// panic), the `App` transitions permanently to the finished phase so
-    /// further lifecycle or mutating calls panic.
+    /// skipped and that exit status is returned immediately. Otherwise,
+    /// dropping the [`AppSession`] runs reverse-order [`Module::shutdown`]
+    /// (either early inside the runner while its platform loop is still active,
+    /// or automatically when [`Runner::run`] returns), and the runner's return
+    /// value is reconciled with any [`AppExit`] emitted before or during
+    /// shutdown (`AppExit::Error` overrides `AppExit::Success`, preserving the
+    /// first error code). Once `run` returns (or unwinds from a panic), the
+    /// `App` transitions permanently to the finished phase so further
+    /// lifecycle or mutating calls panic.
     ///
     /// # Panics
     ///
@@ -266,12 +263,10 @@ impl App {
             .unwrap_or_else(|| Box::new(HeadlessRunner));
 
         app.context.set_owner(ResourceOwner::Runner);
-        let runner_exit = runner.run(app);
+        let runner_exit = runner.run(AppSession::new(app));
         app.context.set_owner(ResourceOwner::Host);
 
-        app.poll_exit();
         merge_exit(&mut app.exit, runner_exit);
-        app.shutdown_modules();
         app.poll_exit();
         app.exit.unwrap_or(runner_exit)
     }
@@ -299,7 +294,7 @@ impl App {
         }
     }
 
-    fn shutdown_modules(&mut self) {
+    pub(crate) fn shutdown_modules(&mut self) {
         if self.phase == LifecyclePhase::Running {
             for entry in self.modules.iter_mut().rev() {
                 self.context
@@ -311,7 +306,7 @@ impl App {
         self.phase = LifecyclePhase::ShutDown;
     }
 
-    fn poll_exit(&mut self) {
+    pub(crate) fn poll_exit(&mut self) {
         poll_exit_into(&self.context, &mut self.exit_tracker, &mut self.exit);
     }
 }
