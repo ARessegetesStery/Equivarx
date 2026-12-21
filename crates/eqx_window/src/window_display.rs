@@ -7,7 +7,7 @@ use crate::primitives::{
 use crate::resource::{file_name_to_path, load_model, load_texture};
 use crate::texture::{self, Texture};
 use crate::window_runner::PrimaryWindow;
-use eqx_core::prelude::{AppContext, AppExit, EventTracker, Module};
+use eqx_core::prelude::{AppContext, AppExit, EventTracker, IoRuntime, Module};
 use eqx_utils::{input::KeyboardState, shader_src_from};
 
 use glam::{Quat, Vec3};
@@ -362,32 +362,58 @@ impl State {
     fn update(&mut self, keyboard: &KeyboardState) {
         self.camera_controller
             .update_camera(&mut self.camera, keyboard);
+    }
+
+    fn render(&mut self, io: &IoRuntime) -> Result<(), String> {
+        if self.config.width == 0 || self.config.height == 0 {
+            return Ok(());
+        }
+        // Scope surface acquisition so wgpu validation errors surface as
+        // CurrentSurfaceTexture::Validation -> AppExit::Error rather than
+        // panicking via the default uncaptured error handler. Full surface
+        // recreation on Lost and broader GPU error policy belong to Stage 0 C1.
+        let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let current_texture = self.surface.get_current_texture();
+        let (output, suboptimal) = match current_texture {
+            wgpu::CurrentSurfaceTexture::Success(output) => {
+                drop(validation_scope);
+                (output, false)
+            }
+            wgpu::CurrentSurfaceTexture::Suboptimal(output) => {
+                drop(validation_scope);
+                (output, true)
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                drop(validation_scope);
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                drop(validation_scope);
+                self.reconfigure_surface();
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                drop(validation_scope);
+                return Err("surface lost (recreation deferred to Stage 0 C1)".to_owned());
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                let detail = io.block_on(validation_scope.pop());
+                return Err(match detail {
+                    Some(err) => format!("surface validation error: {err}"),
+                    None => "surface validation error".to_owned(),
+                });
+            }
+        };
+
+        // Upload camera uniform only after acquiring a frame that will be
+        // submitted, avoiding unbounded pending write_buffer staging allocations
+        // when frames are skipped.
         self.camera_uniform.update_view_proj(&self.camera);
         self.queue.write_buffer(
             &self.camera_buffer,
             0,
             bytemuck::cast_slice(&[self.camera_uniform]),
         );
-    }
-
-    fn render(&mut self) -> Result<(), &'static str> {
-        if self.config.width == 0 || self.config.height == 0 {
-            return Ok(());
-        }
-        let (output, suboptimal) = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(output) => (output, false),
-            wgpu::CurrentSurfaceTexture::Suboptimal(output) => (output, true),
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.reconfigure_surface();
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err("surface validation error");
-            }
-        };
 
         let view = output
             .texture
@@ -486,7 +512,7 @@ impl Module for WindowDisplay {
             state.update(keyboard);
         }
 
-        if let Err(err) = state.render() {
+        if let Err(err) = state.render(ctx.io()) {
             log::error!("Render error: {err}");
             ctx.send_event(AppExit::Error(NonZeroU8::MIN));
         }
